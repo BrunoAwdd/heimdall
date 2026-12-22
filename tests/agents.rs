@@ -19,6 +19,7 @@ fn run(env: &Env, args: &[&str]) -> Output {
         .env_remove("XDG_DATA_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
+        .env_remove("APPDATA")
         .output()
         .unwrap()
 }
@@ -86,8 +87,15 @@ fn skills_go_where_each_agent_loads_them_and_grok_has_none() {
 fn goose_uses_appdata_on_windows_and_the_config_home_elsewhere() {
     use heimdall::adapters::builtin;
     use heimdall::trust_store::Paths;
-    let home = std::path::Path::new("/h");
-    let mut paths = Paths::new(home, Some("/xdg".into()), None, None, None);
+    let base = std::env::temp_dir();
+    let (home, xdg, appdata) = (base.join("h"), base.join("xdg"), base.join("appdata"));
+    let mut paths = Paths::new(
+        &home,
+        Some(xdg.to_string_lossy().into_owned()),
+        None,
+        None,
+        None,
+    );
     let goose = |p: &Paths| {
         builtin(p)
             .into_iter()
@@ -95,11 +103,11 @@ fn goose_uses_appdata_on_windows_and_the_config_home_elsewhere() {
             .unwrap()
             .target
     };
-    assert_eq!(goose(&paths), Path::new("/xdg/goose/.goosehints"));
-    paths.app_data = Some("/appdata".into());
+    assert_eq!(goose(&paths), xdg.join("goose").join(".goosehints"));
+    paths.app_data = Some(appdata.clone());
     assert_eq!(
         goose(&paths),
-        Path::new("/appdata/Block/goose/config/.goosehints")
+        appdata.join("Block/goose/config").join(".goosehints")
     );
 }
 
@@ -125,6 +133,7 @@ fn opencode_follows_xdg_config_home() {
             .env("XDG_DATA_HOME", env.tmp.path().join("xdg-data"))
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")
+            .env_remove("APPDATA")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
