@@ -1,0 +1,35 @@
+# Threat model (v0.1/v0.2)
+
+| Threat | Status |
+| --- | --- |
+| Unauthorized document in repo/dependency | Detected: UNSIGNED |
+| Edit of a signed document | Detected: TAMPERED (SHA-256 digest + Ed25519) |
+| Forged signature / forged claimed key id | Detected: TAMPERED (strict verification) |
+| Signature copied to another document | Detected: TAMPERED, or SCOPE_MISMATCH if content is identical |
+| Signed document moved/cloned elsewhere | SCOPE_MISMATCH (default `path` scope) |
+| Compromised authority | Mitigated by revocation (key or document version) |
+| Edit of `.sig` fields (scope, expiry) | Detected: all fields are signed |
+| Agent invoking `sign`/`revoke` | Mitigated: TTY required + policy forbids it. Not a boundary. |
+| Same-user process reading `private.key` | Mitigated: encrypted at rest (Argon2id + XChaCha20-Poly1305, passphrase from the terminal only). Residual: offline guessing of a weak passphrase, keyloggers/fake prompts, plaintext copies left from before `key protect` |
+| Same-user process editing `public.key`, `authorities/` or `revocations.json` (adding a `.pub`, dropping a revocation, swapping `public.key`) | Mitigated once the store is sealed: the signed manifest no longer matches, so `verify` fails closed (ERROR). Re-sealing needs the key passphrase |
+| Same-user process replacing the *whole* authority (new keypair, new manifest) | **Not mitigated**: it only shows as a different `key_id`; check `heim status` against a value you noted elsewhere |
+| Same-user process restoring an older manifest + `revocations.json` (rollback, un-revoking) | **Not mitigated**: no monotonic counter is possible in user-writable storage |
+| Same-user process editing the global policy block | Not covered by the manifest; `status` reports a modified block, advisory only |
+| Script referenced by a signed document is edited | Mitigated only if signed with `--cover-referenced` (then TAMPERED). Otherwise **not covered**; `review`/`sign` list the files. Heuristic detection can miss a path built at run time; verification is a point in time (TOCTOU) |
+| Windows: private key not protected by mode bits | The file inherits the user profile's ACL (user, administrators, SYSTEM); Heimdall does not check or tighten it. Another administrator or SYSTEM process can read the (passphrase-encrypted) key. Same exposure as any file in the profile |
+| Git line-ending conversion on a signed file | Turns the file into `TAMPERED` (fail closed, never a false TRUSTED); fixed with `.gitattributes` (README, Platforms) |
+| Trust bundle replaced whole by someone who can change the repository | Caught only by `--pin` (mandatory): the bundle must be signed by exactly the pinned key. The pin must live outside what a change can edit (repository variable, protected workflow). Without that, the bundle proves nothing |
+| Stale bundle (a later revocation or authority removal not in it) | Not detected by the bundle itself. `--min-sequence` makes CI fail on an older bundle; the operator must export again after each revoke / authority change |
+| Bundle files edited or removed after export | The signed manifest no longer matches: exit 1 with the reason, never a verdict |
+| `adapters/<name>.toml` records edited or planted | Cannot raise trust: a record only decides where the policy block is written or removed (custom entries need absolute paths and valid names; bad records are ignored). Not covered by the manifest |
+| Agent not supported, or does not read the installed file | Not covered: `install --file` can point at any markdown file, but nothing checks that the agent loads it. Advisory only |
+| `config.toml` edited | Cannot raise trust: `verify` does not read it, nothing in it grants trust, and unknown keys are errors |
+| Hostile file names or `status` text reaching an agent | File names are escaped and truncated in `review`, `scan --ask` prompts and store errors; `status` problems are fixed sentences |
+| `scan --ask` agent steered by a hostile document | `claude` runs with no tools (it can only write a wrong verdict); `codex` runs in a read-only sandbox (weaker). A wrong verdict is advice and never a trust state |
+| Model ignores the advisory policy | **Not mitigated** without Enforced mode |
+| Prompt injection inside a signed document | Not addressed by design |
+| Time-of-check/time-of-use between verify and agent read | **Not mitigated** |
+| Clock manipulation (expiry) | Not mitigated; expiry trusts the local clock |
+| Hostile document manipulating the agent that reviews it (`heim review`) | Reduced, not eliminated: framed/escaped data, digest-bound delimiters, no document text in findings; the reviewing agent can still be fooled |
+| Agent reads the raw file instead of using `review` | **Not mitigated** (advisory) |
+| Clean `review` mistaken for safety | Mitigated by wording only; a review never changes trust state |

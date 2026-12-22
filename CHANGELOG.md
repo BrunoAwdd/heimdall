@@ -1,0 +1,73 @@
+# Changelog
+
+## 0.3.0
+
+Trust management and the Markdown scanner.
+
+- **Private key**: encrypted at rest (Argon2id + XChaCha20-Poly1305, header authenticated),
+  passphrase read from the terminal only. `key protect` migrates a legacy plaintext key
+  without changing the key id; `key passwd` changes the passphrase. `sign` refuses a
+  plaintext key.
+- **Trust store integrity**: `trust/manifest`, signed by the authority, covers `public.key`,
+  `authorities/` (exact file set) and `revocations.json`. `verify`, `audit` and `review`
+  fail closed (ERROR) when it does not match. `store seal` re-seals after a deliberate
+  change and migrates older stores. Residual risks (whole-authority replacement, rollback)
+  are documented and asserted in tests.
+- **Authorities**: `authority list|add|remove`, `revoke --key <key_id>`; `revoke` now asks
+  for the passphrase and re-seals.
+- **Configuration**: `config.toml` read strictly (`mode`, `telemetry`, `default_expiry_days`);
+  `sign --no-expiry`.
+- **Scripts a document refers to**: `review` and `sign` list them with hashes;
+  `sign --cover-referenced` writes a version 2 signature that binds them (a changed script
+  makes the document TAMPERED). Version 1 signatures are unchanged.
+- **Scanner**: `scan <dir>` triages every Markdown file as suspect (reads only);
+  `scan --ask claude|codex` asks your own agent to judge the flagged files, started with no
+  tools (`claude`) or a read-only sandbox (`codex`).
+- **One passphrase per batch**: `sign` takes several files and `install` offers to sign all the
+  skills together, with a single confirmation and a single passphrase prompt. There is still no
+  session cache and no passphrase from the environment.
+- **More agents**: built-in adapters for OpenCode, Gemini CLI, Qwen Code and Grok (community
+  `grok-cli` path) next to Claude Code and Codex; `install --agent auto` (only agents in use),
+  `install --file <path> --name <name> [--skill-dir <dir>]` for any other agent that reads a
+  markdown file. The table is data, so adding an agent is one entry.
+- **Windsurf, Goose and Amp** adapters (Goose on Windows uses `%APPDATA%`).
+- **Windows and macOS**: file permissions and program lookup moved into `src/platform.rs`;
+  `HOME` falls back to `USERPROFILE`; `--agent auto` and `scan --ask` find `.cmd` shims
+  through `PATHEXT`; a CRLF after the policy end marker is handled. Builds and lints clean
+  for the Windows and macOS targets; a CI workflow runs the tests on all three (not yet
+  run there).
+- **Trust bundle for CI and teams**: `bundle export <dir>` / `bundle info <dir>`, and
+  `verify`/`audit --bundle <dir> --pin <key id> [--min-sequence N]`. Verifies with no
+  private key, no home folder and no local store; the pin is mandatory (a self-consistent
+  bundle is otherwise replaceable whole), the manifest is checked as for the local store, and
+  an old bundle can be refused by sequence. See docs/CI.md.
+- **`heim setup`**: one guided command for the whole installation (key, policy and skill
+  for the agents found, signatures, seal). Shows the plan, asks once to confirm and once for
+  the passphrase, resumes after a failure, refuses to bless a store that does not match its
+  manifest, and is the update path. `setup --plan` changes nothing and needs no terminal, so an
+  AI agent can explain the steps; applying without a terminal is refused with instructions for
+  the agent. `status` gains `next_steps` (command, why, who runs it, required). The `heimdall`
+  skill text changed (section 0 and the operator-only list), so installed skills show as
+  `outdated` until `heim setup`.
+- **Renamed to Heimdall; the command is `heim`.** The package and library are `heimdall`, the
+  binary is `heim`. Everything that carried the old name was renamed, including the format
+  identifiers (`heimdall-signature v1`, domain-separation strings, `<!-- BEGIN HEIMDALL POLICY -->`
+  markers, `.heimdall-bak`, the `heimdall` skill, `~/.config/heimdall`, `~/.local/share/heimdall`,
+  the `.heimdall/` bundle folder). Nothing from the old name is read: a store, signatures and
+  installed policies made under the old name do not verify under `heim`; run `heim setup` and
+  sign again. The old directories are not touched or removed.
+- **Status**: `status --json` has `health` (ok/degraded/broken) and `problems`.
+- **Skill and policy**: the `heimdall` skill covers `status`, referenced scripts and scanning;
+  the policy forbids `key`, `store` and `authority` to the agent. Installed copies show as
+  outdated until `heim install` and a re-sign.
+- **Fixed**: `review` printed the file path unescaped in its header, so a file name with a
+  newline could add a line outside the framed data.
+
+## 0.2.0
+
+Global policies, Claude Code and Codex adapters, recursive audit, `review`, the agent skill,
+`uninstall --purge`.
+
+## 0.1.0
+
+Cryptographic core: keys, detached signatures, verification states, CLI.

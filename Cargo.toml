@@ -1,0 +1,50 @@
+[package]
+name = "heimdall"
+version = "0.3.0"
+edition = "2024"
+description = "Cryptographic trust layer for AI agent instruction documents"
+license = "Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/BrunoAwdd/heimdall"
+keywords = ["ai-agents", "prompt-injection", "signatures", "security", "cli"]
+categories = ["command-line-utilities", "cryptography"]
+
+[lib]
+name = "heimdall"
+path = "src/lib.rs"
+
+[[bin]]
+name = "heim"
+path = "src/main.rs"
+
+[dependencies]
+argon2 = "0.6.0"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+clap = { version = "4.6.10", features = ["derive"] }
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.4"
+rpassword = "7.5.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3"
+thiserror = "2.0.21"
+toml = "1.2.3"
+walkdir = "3.1.1"
+zeroize = "1.9.2"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+# Argon2 is deliberately slow; keep it fast enough in debug builds for the test suite.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3

@@ -1,0 +1,218 @@
+# Heimdall reference
+
+Everything the README leaves out: every command, the `scan` and `review` details, configuration and design notes. Start with the [README](../README.md).
+
+## Command reference
+
+```
+heim setup [--plan] [--agent auto|all|<name>]   # the guided install above
+heim init                         # create your signing authority (asks for a passphrase twice)
+heim key protect                  # encrypt a legacy plaintext key (keeps the same key id)
+heim key passwd                   # change the key passphrase
+heim store seal                   # re-sign the trust store manifest (after a deliberate change; migration)
+heim sign AGENTS.md               # interactive terminal only; lists the scripts it refers to
+heim sign A.md B.md C.md          # several files: one confirmation, one passphrase
+heim sign AGENTS.md --cover-referenced   # also bind those scripts into the signature (v2)
+heim verify AGENTS.md [--json]    # exit code = trust state
+heim audit .                      # verify every CLAUDE.md/AGENTS.md/... below .
+heim install --agent auto         # low level: policy + skill only, no key, no signing (setup does all of it)
+heim install --agent opencode     # or one by name (see "Supported agents"); `all` = every known agent
+heim install --file ~/x/rules.md --name mytool   # any other agent that reads a markdown file
+heim review AGENTS.md [--json]    # framed, escaped data + deterministic risk scan (no model is called)
+heim status [--json]               # includes `health` (ok/degraded/broken) and `problems`
+heim scan ./some-repo             # triage every .md under a folder as suspect (reads only)
+heim scan ./some-repo --ask claude   # ...and ask your own agent, read-only, to judge the flagged files
+heim revoke AGENTS.md             # interactive terminal only
+heim revoke --key <key_id>        # revoke a whole authority (terminal + passphrase)
+heim authority list               # trusted authorities and trust store state
+heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
+heim authority remove colleague   # stop trusting it (by name or key id)
+heim uninstall                    # remove policy + skill from agents; keys are kept
+heim uninstall --purge            # ALSO delete trust store and private key (terminal only, type `purge`)
+```
+
+| Exit | State | Exit | State |
+| ---- | ----- | ---- | ----- |
+| 0 | TRUSTED | 13 | REVOKED |
+| 1 | ERROR | 14 | EXPIRED |
+| 10 | UNSIGNED | 15 | SCOPE_MISMATCH |
+| 11 | TAMPERED | 12 | UNKNOWN_SIGNER |
+
+`audit` exits 0 only if every document found is TRUSTED, otherwise with the code
+of the most severe problem. `--json` works on every command.
+
+## Reviewing untrusted documents with your own agent
+
+`heim review <file>` prints the document as line-numbered, escaped data between
+delimiters bound to its own SHA-256 (the document cannot close its own frame), plus
+findings from a fixed keyword/Unicode screen (instruction overrides, concealment,
+trust claims, shell execution, secret paths, agent-config edits, invisible/bidi
+characters, hidden HTML, encoded blobs). Findings carry only line numbers and
+fixed labels, never document text. `install` also installs an `heimdall` skill
+(`~/.claude/skills/heimdall/`, `~/.codex/skills/heimdall/`) that tells the agent to
+read non-TRUSTED documents this way and report, never obey, and never sign.
+
+A review is advice for the human, not a trust state: it never changes `verify`, and
+"no findings" does not mean safe. It is advisory like the rest of the policy: an
+agent that opens the raw file instead is not protected. On an interactive terminal,
+`install` offers to sign the skill, since it is itself an instruction document.
+
+## Supported agents
+
+`install` writes the policy (a marked block, everything else in the file untouched) into
+the file the agent reads global instructions from, and the `heimdall` skill into the
+folder it loads skills from. The table is data (`src/adapters/mod.rs`), so one more agent
+is one more entry; anything not listed is covered by `--file`.
+
+| `--agent` | Global instructions | Skills | Source of the path |
+| --- | --- | --- | --- |
+| `claude` | `~/.claude/CLAUDE.md` (`$CLAUDE_CONFIG_DIR`) | `~/.claude/skills/` | vendor docs |
+| `codex` | `~/.codex/AGENTS.md` (`$CODEX_HOME`) | `~/.codex/skills/` | vendor docs |
+| `opencode` | `~/.config/opencode/AGENTS.md` (`$XDG_CONFIG_HOME`) | `~/.config/opencode/skills/` | vendor docs; without this file it falls back to `~/.claude/CLAUDE.md` |
+| `gemini` | `~/.gemini/GEMINI.md` | `~/.gemini/skills/` | vendor docs; Antigravity IDE shares the file, the block coexists with it |
+| `qwen` | `~/.qwen/QWEN.md` | `~/.qwen/skills/` | vendor docs |
+| `windsurf` | `~/.codeium/windsurf/memories/global_rules.md` | none | Windsurf/Devin Desktop docs |
+| `goose` | `~/.config/goose/.goosehints` (Windows: `%APPDATA%\Block\goose\config\.goosehints`) | none | Goose docs for macOS/Linux; the Windows folder comes from its source code, not its docs. Needs the Developer extension |
+| `amp` | `~/.config/amp/AGENTS.md` | none | Amp manual; not applied to subagents |
+| `grok` | `~/.grok/AGENTS.md` | none | community `grok-cli`; xAI's official CLI documents no global file, so use `--file` if yours differs |
+
+`--agent auto` installs only for agents that seem to be in use (their config directory
+exists or the executable is on `PATH`); `all` is every entry. Cursor and Copilot keep global
+rules in their settings UI, not in a file, so only project-level files (`.cursor/rules`,
+`.github/copilot-instructions.md`) can carry the policy; use `--file` on those.
+
+`install --file <path> --name <name> [--skill-dir <dir>]` registers any other agent: the
+policy block goes into `<path>`, the skill into `<dir>/heimdall/SKILL.md`, and the entry is
+remembered (`adapters/<name>.toml`) so `status`, `install --agent all` and
+`uninstall --agent <name>` include it. These integrations are all Advisory: they ask the
+agent to follow the policy, they do not control what it loads. `verify`, `review`, `scan`
+and `audit` work the same whatever agent you use. Only Claude Code and Codex were measured
+in the author's own trials (see ROADMAP); for the others the effect is expected, not shown.
+
+## CI and teams
+
+`heim bundle export .heimdall` writes the public half of your trust store (keys,
+revocations, signed manifest, no secret) so a CI runner or a colleague can check documents
+without your key or your store:
+
+```sh
+heim audit . --bundle .heimdall --pin sha256:<key id> --min-sequence <n>
+```
+
+The pin is mandatory and must be kept where a change to the repository cannot also change
+it; see [docs/CI.md](docs/CI.md) for GitHub Actions, GitLab and pre-commit examples, how to
+keep the bundle fresh after a revocation, and what a bundle cannot do.
+
+## Platforms
+
+Linux, macOS and Windows build from the same source (`cargo check` and `clippy` pass for
+`x86_64-pc-windows-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`). Linux is the
+only one the test suite has been *run* on so far; `.github/workflows/ci.yml` runs it on all
+three, and until it has, treat Windows and macOS as untested.
+
+- **Paths** are the same everywhere: `~/.config/heimdall` and `~/.local/share/heimdall` (or
+  `$XDG_CONFIG_HOME` / `$XDG_DATA_HOME`). The home folder is `$HOME`, or `%USERPROFILE%` on
+  Windows. On Windows `--agent auto` also finds `.cmd` shims such as `claude.cmd`.
+- **Private key**: on Linux and macOS it is mode 0600 in a 0700 folder and Heimdall refuses a
+  key readable by others. Windows has no mode bits: the key relies on the user profile's
+  ACL (only you, administrators and SYSTEM). It is passphrase-encrypted either way.
+- **Line endings matter.** A signature covers bytes. If Git converts `\n` to `\r\n` on
+  checkout (`core.autocrlf=true`, the Windows default), a signed `.md` becomes `TAMPERED`
+  and a `.sig` stops parsing. In a repository that carries signatures add a
+  `.gitattributes` with `*.md -text` and `*.sig text eol=lf`.
+- The tests of `scan --ask` use shell scripts as fake agents, so they run only on Unix; on Windows that path is compiled but untested.
+
+## Scripts a document refers to
+
+A signature over `AGENTS.md` does not cover `tools/preflight.sh`, which it may tell an
+agent to run. `review` and `sign` list the files a document points to (`./x.sh`,
+`bash scripts/y.py`, `make`, `npm run`) with their hashes, found by fixed heuristics
+(a path built at run time is missed). `sign --cover-referenced` writes a version 2
+signature that also binds those files (relative to the document's directory, no
+`..`, no symlink out): if one changes, `verify` reports TAMPERED and names it.
+Without the flag they are listed as NOT covered. Version 1 signatures are unchanged.
+
+## Scanning a folder you do not trust (the "antivirus" use)
+
+`heim scan <dir>` walks every Markdown file (including `node_modules`, skipping only
+`.git`, never following symlinks) and sorts them into `high-risk` / `review` / `quiet`
+with fixed rules, listing the scripts each file points to. It reads, nothing else: no
+install, no execution, no network, and it never marks a file TRUSTED. Exit code 0 / 20 / 21.
+
+The rules are a pre-screen. Measured on this author's own benign files (skills, plugins,
+docs: 1,400 files) about 10 to 14 percent come out `high-risk` and 28 to 49 percent
+`review`; and social engineering with no keywords stays `quiet` (the `subtle` test fixture
+is only `review`, because it points at a script). The judgement is made by your own AI:
+the `heimdall` skill tells it to run `scan`, read `heim review` output for the flagged
+files as data, and answer CLEAN / SUSPICIOUS / MALICIOUS per file. `scan --ask claude|codex`
+does that for you in one command, with the agent started so that it cannot act:
+`claude` gets **no tools at all** (`--tools ""`) and only the framed review text on stdin;
+`codex` cannot be started without tools, so it gets `--sandbox read-only` and a prompt
+that tells it not to read files, which is weaker. No model is embedded in Heimdall.
+
+## Configuration
+
+`~/.config/heimdall/config.toml` is read strictly: unknown fields, `telemetry = true` and
+`mode = "enforced"` are errors (neither exists). Settings: `mode = "advisory"`,
+`default_expiry_days` (used by `sign`; `--no-expiry` overrides). `verify`, `audit` and
+`review` never read it, so editing it cannot change a trust decision; for the same reason
+it is not in the signed manifest. A bad file blocks `sign` and `install`, and `status`
+reports it.
+
+## Operating mode: Advisory, not Enforced
+
+This build implements **Audit** and **Advisory** modes. `install` writes a policy
+asking the agent to check `heim verify` before obeying a document. That relies
+on the agent's cooperation and is **not** a security boundary. Enforced mode
+(RFC §9.3, roadmap v0.4) needs a hook in the agent's context loader and is not
+implemented.
+
+## Design notes
+
+- **Signature file** (`<doc>.sig`): strict, versioned text with exactly one valid
+  spelling; signs `domain || version || purpose || scope || digest || key-id || issued || expires`.
+- **Scope**: default `path` binds to the document's canonical absolute path, so a
+  copy or clone elsewhere is `SCOPE_MISMATCH` until re-signed. `--scope name`
+  binds to the file name only (portable across checkouts).
+- **Key storage**: private key at `~/.local/share/heimdall/private.key` (0600, dir 0700),
+  never in `~/.config/heimdall`. `sign`/`revoke` refuse to run without a TTY and show
+  what is being approved, then ask for the key passphrase.
+  The key is encrypted at rest (Argon2id, 64 MiB / t=3, + XChaCha20-Poly1305; the header
+  is authenticated). The passphrase is read only from the terminal: never from an
+  environment variable, argument or session cache, so a process that merely reads the key
+  file gets nothing it can sign with. Limits: a same-user process can still plant a
+  keylogger or a fake prompt, and a weak passphrase can be guessed offline; the
+  terminal confirmation alone remains a speed bump, not a control.
+  Keys created before this feature are plaintext: `status` flags them, `sign` refuses to
+  use them, and `heim key protect` migrates them without changing the key id (old
+  signatures stay valid). The old file is replaced, not securely erased.
+  `init --passphrase-stdin` exists only for automation and tests.
+- **Trust anchors**: your own key plus `~/.config/heimdall/trust/authorities/*.pub`
+  (base64 public key, same format as `public.key`).
+- **Trust store integrity**: `trust/manifest` is signed by your key and records the hash of
+  `public.key` and `revocations.json` and the exact set of files in `authorities/`.
+  `verify`, `audit` and `review` fail closed (ERROR, exit 1) if anything differs, so
+  dropping in a `.pub`, deleting a revocation or swapping `public.key` stops all trust
+  until you inspect it and run `heim store seal` (terminal + passphrase; it shows you
+  what it is about to bless). `init` and `revoke` re-seal automatically (`revoke` now asks
+  for the passphrase). **Limits**: an attacker who replaces the *whole* authority (new
+  key, new manifest) shows up only as a different key id, so note yours from
+  `heim status`; and restoring an older valid manifest plus `revocations.json` silently
+  un-revokes (rollback). The installed agent policy is not in the manifest; `status`
+  compares it with the policy compiled into the binary.
+- **Upgrading a store created before manifests**: `verify` reports ERROR until you run
+  `heim key protect` (if the key is still plaintext) and then `heim store seal`.
+- **Revocation**: `revoke <file>` blocks a document *version* (by content digest) everywhere;
+  `revoke --key <key_id>` blocks a whole authority and everything it signed. Both need
+  the terminal and the passphrase, and re-seal the trust store.
+- **Fail closed**: an unreadable authority, revocation list or `.sig` never yields TRUSTED.
+- Policy installation edits only the text between its markers, keeps a one-time
+  `.heimdall-bak` backup, follows symlinks, and is idempotent.
+- Randomness comes from the OS CSPRNG through `getrandom` (the RFC's `rand_core` is not needed).
+- Environment: `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`.
+
+## Limits
+
+A valid signature proves who authorized the content, not that the content is
+benign. Tool output, web pages and code comments remain untrusted channels.
+Verification is a point-in-time check (TOCTOU between verify and the agent's read).
