@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0 (2026-12-23)
 
-Not released yet. There was no 0.4 release: everything below is new since 0.3.
+The first release. There was no 0.4: everything below is new since 0.3.
 
 - **`heim approve --block`**: while something the agent loads is not as you approved it, every action it tries is
   stopped, until you approve again. For Claude Code and Codex, where it was seen to work, and for Gemini CLI, Qwen Code, Grok Build and
