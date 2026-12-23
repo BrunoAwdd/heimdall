@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+- **Programs to download** for Linux, macOS and Windows, built by GitHub Actions with a proof of origin, and the
+  npm package `@atcapital/heim`. They include the OMS and Sigstore formats.
 - **`heim approve` and `heim changes`**: remember what the agents on this machine load, as a signed list of
   digests, and report what is new or different: instructions, skills, plugins, hooks and MCP servers.
   Claude Code checks it when a session starts. `scan --global` shows it too, exits with 20 when

@@ -60,7 +60,8 @@ of the most severe problem. `--json` works on every command.
   tampering looks like. It stops and says why.
 - Every agent file it edits gets a `<file>.heimdall-bak` copy the first time.
 - `heim status --json` has a `next_steps` list, for you or your agent.
-- `heim uninstall` removes the policy and skills and keeps your keys. `uninstall --purge` also deletes the
+- Run `heim uninstall` before you remove the program itself, or Claude Code will keep looking for it.
+- `heim uninstall` removes the policy, the skills and the session check, and keeps your keys. `uninstall --purge` also deletes the
   key, irreversibly: every signature you made stops verifying.
 
 ## Reviewing untrusted documents with your own agent
@@ -109,7 +110,7 @@ remembered (`adapters/<name>.toml`) so `status`, `install --agent all` and
 `uninstall --agent <name>` include it. These integrations are all Advisory: they ask the
 agent to follow the policy, they do not control what it loads. `verify`, `review`, `scan`
 and `audit` work the same whatever agent you use. Only Claude Code and Codex were measured
-in the author's own trials (see ROADMAP); for the others the effect is expected, not shown.
+in the author's own trials ([what was measured](#what-was-measured)); for the others the effect is expected, not shown.
 
 ## CI and teams
 
@@ -369,7 +370,7 @@ reports it.
 This build implements **Audit** and **Advisory** modes. `install` writes a policy
 asking the agent to check `heim verify` before obeying a document. That relies
 on the agent's cooperation and is **not** a security boundary. Enforced mode
-(RFC §9.3, roadmap v0.4) needs a hook in the agent's context loader and is not
+(RFC §9.3, [roadmap](ROADMAP.md)) needs a hook in the agent's context loader and is not
 implemented.
 
 ### What was measured

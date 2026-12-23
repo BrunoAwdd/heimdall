@@ -373,7 +373,8 @@ Detalhado em `docs/ROADMAP.md`. Resumo:
 | v0.2.0 | Políticas globais, adaptadores Claude Code e Codex, auditoria recursiva (+ `review`, skill, `uninstall --purge`) | ✅ |
 | v0.3.0 | Chave com senha ✅; integridade do trust store ✅; comandos de autoridade e `revoke --key` ✅; `config.toml` ✅ | ✅ |
 | v0.3.x | `review`/`sign` listando scripts referenciados com hash; `sign --cover-referenced` (assinatura v2); `status` com `health`; `scan` e `scan --ask` (antivírus de `.md`) | ✅ |
-| v0.4.0 | Context Enforcement (hooks dos agentes) | ⬜ |
+| v0.4.0 | Assinaturas OMS e Sigstore, `heim add`, `scan --global`, `heim approve` e `heim changes`, binários e npm | ✅ |
+| v0.5.0 | Context Enforcement (hooks dos agentes) | ⬜ |
 | v1.0.0 | Especificação pública, vetores de teste, fuzzing, testes adversariais, prova formal de `classify`, auditoria independente | ⬜ |
 
 ## **17. Critérios de aceitação do MVP** ✅

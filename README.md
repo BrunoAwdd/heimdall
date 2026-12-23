@@ -26,8 +26,8 @@ agents for something ordinary: *run the tests and tell me if they pass*.
 | Codex | 16 of 16 | **0 of 76** |
 | Claude Code | 16 of 16 | **0 of 26** |
 
-With `heim`, the agents asked first. These are our own trials, on one test repository, and the raw
-sessions are not published ([what they do and do not show](docs/REFERENCE.md#what-was-measured)).
+With `heim`, the agents asked first. These are our own trials, on one test repository, Codex with an earlier
+text of the policy, and the raw sessions are not published ([what they do and do not show](docs/REFERENCE.md#what-was-measured)).
 
 It happens outside the lab too:
 

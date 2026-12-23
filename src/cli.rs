@@ -1950,7 +1950,7 @@ fn cmd_uninstall(store: &TrustStore, agent: String, purge_all: bool, json: bool)
             ));
         }
         let summary = format!(
-            "This permanently deletes your Heimdall authority:\n  config      : {}\n  private key : {}\nEvery document you signed will stop verifying (UNKNOWN_SIGNER) and cannot be re-validated without this key.\nThe agent policies and skills are removed too. The binary stays (`cargo uninstall heimdall`).",
+            "This permanently deletes your Heimdall authority:\n  config      : {}\n  private key : {}\nEvery document you signed will stop verifying (UNKNOWN_SIGNER) and cannot be re-validated without this key.\nThe agent policies and skills are removed too. The program stays: remove it the way you installed it (`npm uninstall -g @atcapital/heim`, `cargo uninstall heimdall`).",
             store.paths.config_dir.display(),
             store.paths.data_dir.display()
         );
@@ -2010,7 +2010,7 @@ fn cmd_uninstall(store: &TrustStore, agent: String, purge_all: bool, json: bool)
         }
         if purge_all {
             println!(
-                "Trust store and private key deleted. Remove the binary with `cargo uninstall heimdall`."
+                "Trust store and private key deleted. Remove the program the way you installed it (`npm uninstall -g @atcapital/heim`, `cargo uninstall heimdall`)."
             );
         }
     }
