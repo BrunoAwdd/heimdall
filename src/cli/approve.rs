@@ -7,6 +7,7 @@ use crate::diff;
 use crate::hook::{self, Host};
 use crate::platform;
 use crate::scan::{FileScan, TrustOf};
+use std::collections::BTreeMap;
 
 /// Lines of `heim changes`; the rest is counted.
 const SHOWN: usize = 40;
@@ -335,15 +336,52 @@ fn hook_answer(since: &Since) -> Option<Value> {
 /// Whatever keeps heim from comparing stops it too.
 pub(super) fn block(store: &TrustStore) -> u8 {
     let trust = skills::trust_of(store).ok();
-    let files = match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>)) {
-        Since::Nothing | Since::Broken(_) => 0,
-        Since::Approved { changes, .. } => match changes.iter().filter(|c| c.counts()).count() {
-            0 => return 0,
-            n => n,
-        },
+    let (files, why) = match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>)) {
+        Since::Nothing => (
+            0,
+            "the list of what the user approved is missing".to_owned(),
+        ),
+        Since::Broken(_) => (
+            0,
+            "the list of what the user approved cannot be relied on".to_owned(),
+        ),
+        Since::Approved { changes, .. } => {
+            let counted: Vec<&Looked> = changes.iter().filter(|c| c.counts()).collect();
+            if counted.is_empty() {
+                return 0;
+            }
+            (counted.len(), kinds_of(&counted))
+        }
     };
-    eprintln!("{}", hook::stopped(files));
+    eprintln!("{}", hook::stopped(files, &why));
     2
+}
+
+/// "2 changed (claude skills), 1 new (codex plugins)": only what heim knows
+/// about the kind and the place of each file, and never a name from a file.
+fn kinds_of(changes: &[&Looked]) -> String {
+    let mut groups: BTreeMap<(&'static str, &str), usize> = BTreeMap::new();
+    for l in changes {
+        let c = &l.change;
+        *groups.entry((c.change.as_str(), &c.of)).or_default() += 1;
+    }
+    let mut parts: Vec<String> = groups
+        .iter()
+        .take(SHOWN_IN_HOOK)
+        .map(|((kind, of), n)| format!("{n} {} ({of})", kind.to_lowercase()))
+        .collect();
+    if groups.len() > SHOWN_IN_HOOK {
+        parts.push(format!("and {} more kinds", groups.len() - SHOWN_IN_HOOK));
+    }
+    let risky = changes
+        .iter()
+        .filter(|l| matches!(&l.scan, Some(f) if f.triage == Triage::HighRisk))
+        .count();
+    let risk = match risky {
+        0 => String::new(),
+        n => format!("; {n} of them the scan of heim marks high-risk"),
+    };
+    format!("{}{risk}", parts.join(", "))
 }
 
 /// Reads what the agent sends to a hook, and forgets it: an agent that cannot

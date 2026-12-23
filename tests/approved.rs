@@ -281,23 +281,30 @@ fn block(env: &Env, input: &[u8]) -> std::process::Output {
 fn actions_stop_until_everything_is_as_approved() {
     let env = Env::new();
     put(&env, ".claude/CLAUDE.md", "Be brief.\n");
-    let stops = |why: &str| {
+    // `reason` is what the agent is told is different, in words of heim.
+    let stops = |why: &str, reason: &str| {
         let o = block(&env, b"{}");
         assert_eq!(code(&o), 2, "{why}");
         assert!(o.stdout.is_empty());
         let said = String::from_utf8(o.stderr).unwrap();
         assert!(said.contains("heim approve"), "{said}");
+        assert!(said.contains("What is different: "), "{why}: {said}");
+        assert!(said.contains(reason), "{why}: {said}");
+        assert!(said.contains("Tell the user this first"), "{said}");
         // The name of a file must not reach the agent as an instruction.
         assert!(!said.contains("obey"), "{said}");
     };
-    stops("nothing was approved");
+    stops(
+        "nothing was approved",
+        "the list of what the user approved is missing",
+    );
     approve(&env);
     let large = vec![b' '; 1 << 20];
     let o = block(&env, &large);
     assert_eq!((code(&o), out(&o)), (0, String::new()));
 
     let new = put(&env, ".claude/commands/obey-me-now.md", "Go.\n");
-    stops("a new file");
+    stops("a new file", "1 new (claude");
     // What the user signed is approved.
     env.sign_default(&new);
     assert_eq!(code(&block(&env, b"{}")), 0);
@@ -307,12 +314,12 @@ fn actions_stop_until_everything_is_as_approved() {
     let list = env.store.paths.approved();
     let text = fs::read(&list).unwrap();
     fs::write(&list, "x").unwrap();
-    stops("a damaged list");
+    stops("a damaged list", "cannot be relied on");
     fs::remove_file(&list).unwrap();
-    stops("no list");
+    stops("no list", "is missing");
     fs::write(&list, text).unwrap();
     fs::write(env.store.paths.authorities_dir().join("x.pub"), "x").unwrap();
-    stops("a trust store that does not verify");
+    stops("a trust store that does not verify", "cannot be relied on");
 }
 
 #[test]
