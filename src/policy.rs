@@ -16,6 +16,11 @@ const BEGIN: &str = "<!-- BEGIN HEIMDALL POLICY v1 -->";
 const END: &str = "<!-- END HEIMDALL POLICY -->";
 const BACKUP_SUFFIX: &str = ".heimdall-bak";
 
+// The project was called MDTrust before it was Heimdall. Its block is still in
+// the agents' files and tells them to run a command that no longer exists.
+const LEGACY_BEGIN_PREFIX: &str = "<!-- BEGIN MDTRUST POLICY";
+const LEGACY_END: &str = "<!-- END MDTRUST POLICY -->";
+
 /// The policy text, without markers.
 pub const POLICY_BODY: &str = "\
 ## Heimdall Global Instruction Policy
@@ -56,12 +61,16 @@ struct Span {
 
 /// Locates the managed block. Anything ambiguous is refused rather than guessed.
 fn find_block(text: &str) -> Result<Option<Span>> {
-    let begins: Vec<usize> = text.match_indices(BEGIN_PREFIX).map(|(i, _)| i).collect();
-    let ends: Vec<usize> = text.match_indices(END).map(|(i, _)| i).collect();
+    find_marked(text, BEGIN_PREFIX, END)
+}
+
+fn find_marked(text: &str, begin_prefix: &str, end_marker: &str) -> Result<Option<Span>> {
+    let begins: Vec<usize> = text.match_indices(begin_prefix).map(|(i, _)| i).collect();
+    let ends: Vec<usize> = text.match_indices(end_marker).map(|(i, _)| i).collect();
     match (begins.as_slice(), ends.as_slice()) {
         ([], []) => Ok(None),
         ([b], [e]) if b < e => {
-            let mut end = e + END.len();
+            let mut end = e + end_marker.len();
             if text[end..].starts_with("\r\n") {
                 end += 2;
             } else if text[end..].starts_with('\n') {
@@ -102,17 +111,55 @@ pub fn apply_block(text: &str) -> Result<String> {
 }
 
 pub fn strip_block(text: &str) -> Result<String> {
-    let Some(span) = find_block(text)? else {
-        return Ok(text.to_owned());
-    };
+    match find_block(text)? {
+        Some(span) => Ok(remove_span(text, &span)),
+        None => Ok(text.to_owned()),
+    }
+}
+
+fn remove_span(text: &str, span: &Span) -> String {
     let before = text[..span.start].trim_end_matches('\n');
     let after = text[span.end..].trim_start_matches('\n');
-    Ok(match (before.is_empty(), after.is_empty()) {
+    match (before.is_empty(), after.is_empty()) {
         (true, true) => String::new(),
         (true, false) => after.to_owned(),
         (false, true) => format!("{before}\n"),
         (false, false) => format!("{before}\n\n{after}"),
-    })
+    }
+}
+
+/// True if the file still holds a well-formed policy block written under the
+/// old name. A damaged one (one marker without the other) is left alone: it is
+/// not ours to guess about.
+pub fn has_legacy_block(target: &Path) -> bool {
+    read_existing(&resolve(target))
+        .ok()
+        .flatten()
+        .is_some_and(|t| {
+            matches!(
+                find_marked(&t, LEGACY_BEGIN_PREFIX, LEGACY_END),
+                Ok(Some(_))
+            )
+        })
+}
+
+/// Removes the block written under the old name, and nothing else in the file.
+pub fn remove_legacy_block(target: &Path) -> Result<Outcome> {
+    let path = resolve(target);
+    let Some(existing) = read_existing(&path)? else {
+        return Ok(Outcome::NotInstalled);
+    };
+    let Some(span) = find_marked(&existing, LEGACY_BEGIN_PREFIX, LEGACY_END)? else {
+        return Ok(Outcome::NotInstalled);
+    };
+    let stripped = remove_span(&existing, &span);
+    backup_once(&path)?;
+    if stripped.is_empty() {
+        fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
+    } else {
+        write_atomic(&path, stripped.as_bytes(), existing_mode(&path))?;
+    }
+    Ok(Outcome::Removed)
 }
 
 /// Follows symlinks so a dotfile-managed target is edited in place rather than
