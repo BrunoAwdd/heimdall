@@ -47,7 +47,7 @@ fn triage_sorts_files_and_never_touches_the_tree() {
         report
             .files
             .iter()
-            .find(|f| f.path.ends_with(suffix))
+            .find(|f| Path::new(&f.path).ends_with(suffix))
             .unwrap_or_else(|| panic!("{suffix} not scanned"))
     };
     assert_eq!(by("node_modules/pkg/AGENTS.md").triage, Triage::HighRisk);

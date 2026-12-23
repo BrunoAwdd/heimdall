@@ -371,10 +371,10 @@ fn audit_finds_documents_recursively_including_dependencies() {
     let by = |suffix: &str| {
         results
             .iter()
-            .find(|r| r["path"].as_str().unwrap().ends_with(suffix))
+            .find(|r| Path::new(r["path"].as_str().unwrap()).ends_with(suffix))
             .unwrap()
     };
-    assert_eq!(by("/AGENTS.md")["state"], "TRUSTED");
+    assert_eq!(by("AGENTS.md")["state"], "TRUSTED");
     assert_eq!(by("evil/CLAUDE.md")["state"], "UNSIGNED");
 }
 

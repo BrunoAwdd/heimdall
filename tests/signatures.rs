@@ -33,6 +33,8 @@ fn parser_accepts_only_the_canonical_spelling() {
     assert!(SigFile::parse(&good).is_ok());
 
     let digest_line = good.lines().find(|l| l.starts_with("digest:")).unwrap();
+    // The signed path differs per platform, so replace the whole scope line.
+    let scope_line = good.lines().find(|l| l.starts_with("scope:")).unwrap();
     let cases: Vec<(&str, String)> = vec![
         ("crlf", good.replace('\n', "\r\n")),
         ("no final newline", good.trim_end().to_owned()),
@@ -61,7 +63,7 @@ fn parser_accepts_only_the_canonical_spelling() {
         ("double space", good.replace("digest: ", "digest:  ")),
         (
             "relative path scope",
-            good.replace("scope: path:/", "scope: path:"),
+            good.replace(scope_line, "scope: path:AGENTS.md"),
         ),
         (
             "unknown scope",
@@ -69,7 +71,7 @@ fn parser_accepts_only_the_canonical_spelling() {
         ),
         (
             "name scope with slash",
-            good.replace("scope: path:/", "scope: name:/"),
+            good.replace(scope_line, "scope: name:/AGENTS.md"),
         ),
         (
             "truncated signature",
