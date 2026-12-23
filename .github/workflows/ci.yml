@@ -3,15 +3,16 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Started by hand it also tests macOS. GitHub often has no machine free for
-  # it, so changes do not wait for one; a release does (release.yml).
+  # Started by hand it also tests macOS. GitHub often has no Mac with an Apple
+  # chip free and cancels the job after 15 minutes, so changes do not wait for
+  # one; a release does (release.yml). Those with an Intel chip are another pool.
   workflow_dispatch:
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

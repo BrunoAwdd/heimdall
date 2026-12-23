@@ -214,7 +214,7 @@ default build has neither, and says so if asked. See [FORMATS.md](FORMATS.md).
 
 Linux, macOS and Windows build from the same source. `.github/workflows/ci.yml` runs `fmt`, `clippy` and the
 test suite on Linux and Windows for every change, and on macOS when it is started by hand. A release is tested
-on macOS before anything is built from it. Some tests are Unix-only, so Windows is
+on a Mac with an Intel chip before anything is built from it; the program for Apple chips is built there too, but not started. Some tests are Unix-only, so Windows is
 covered by fewer of them.
 
 - **Paths** are the same everywhere: `~/.config/heimdall` and `~/.local/share/heimdall` (or

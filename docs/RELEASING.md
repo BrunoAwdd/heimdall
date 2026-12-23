@@ -16,6 +16,11 @@ A tag builds everything and stops at a draft. A person looks at it and publishes
    and `SHA256SUMS`. It refuses a tag that is not the version in `Cargo.toml`.
 4. Try the program for your own system. Then publish the draft on GitHub.
 
+The program for Macs with an Apple chip is built on an Intel one, because GitHub often has no other free. Nobody has started it
+by then: if you can, ask somebody with such a Mac to try it before you publish.
+
+To see that everything builds without a tag, start the `release` workflow by hand. It makes the packages and no release.
+
 Anyone can check that the workflow built a file:
 
 ```sh

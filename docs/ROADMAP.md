@@ -13,8 +13,9 @@ The code is there. What is missing is to see it work in real agents:
 - [ ] The same in Gemini CLI, Qwen Code, Grok Build and OpenCode, where possible. 1.0 does not wait for it, and the release names
       those in which it was not tried.
 - [x] Measure Codex again with the current text of the policy ([what was measured](REFERENCE.md#what-was-measured)).
-- [ ] A first weekly run of the [fuzz targets](../fuzz/README.md) without findings.
-- [ ] CI on macOS, then the release and `npm install -g @atcapital/heim` ([RELEASING.md](RELEASING.md)).
+- [x] A first weekly run of the [fuzz targets](../fuzz/README.md) without findings (2026-12-23, 20 minutes for each).
+- [x] CI on macOS (2026-12-23, on an Intel chip).
+- [ ] The release and `npm install -g @atcapital/heim` ([RELEASING.md](RELEASING.md)).
 
 ## After 1.0
 
