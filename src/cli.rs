@@ -34,6 +34,7 @@ use crate::verifier::{Report, TrustState, Verifier};
 use zeroize::Zeroizing;
 
 mod approve;
+mod settings;
 mod skills;
 
 #[derive(Parser)]
@@ -207,14 +208,15 @@ pub enum Command {
         /// Do not touch the settings of the agents.
         #[arg(long, conflicts_with_all = ["block", "no_block"])]
         no_hook: bool,
-        /// Also stop every action of these agents, and of Grok Build, while
-        /// something they load is not as you approved it. Stays on until
-        /// --no-block.
-        #[arg(long, conflicts_with = "no_block")]
-        block: bool,
-        /// Only warn again.
-        #[arg(long)]
-        no_block: bool,
+        /// Optional, and off unless you ask for it: also stop every action of
+        /// the agents while something they load is not as you approved it.
+        /// `--block=claude` is for that agent alone. Stays on until --no-block.
+        #[arg(long, value_name = "AGENTS", num_args = 0.., value_delimiter = ',', require_equals = true, conflicts_with = "no_block")]
+        block: Option<Vec<String>>,
+        /// Stop blocking, in every agent or in those you name. Approves
+        /// nothing: what is new or changed is still reported.
+        #[arg(long, value_name = "AGENTS", num_args = 0.., value_delimiter = ',', require_equals = true)]
+        no_block: Option<Vec<String>>,
     },
     /// Show what changed since `heim approve` (reads only).
     /// Exit code: 0 nothing, 20 something changed.
@@ -235,6 +237,9 @@ pub enum Command {
     },
     /// Show trust store and agent integration status.
     Status,
+    /// See and change your settings: which agents to block, how long signatures
+    /// last. Asks in your terminal; elsewhere it only shows them.
+    Config,
     /// Revoke the current version of a document, or a whole authority key
     /// (interactive terminal only).
     #[command(group(clap::ArgGroup::new("target").required(true).args(["file", "key"])))]
@@ -634,8 +639,10 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
             block,
             no_block,
         } => {
-            let block = (block || no_block).then_some(block);
-            approve::approve(&store, no_hook, block, json)
+            if let Some(agents) = no_block {
+                return approve::unblock(&store, &agents, json);
+            }
+            approve::approve(&store, no_hook, block.as_deref(), json)
         }
         Command::Changes { block: true, .. } => {
             Ok(approve::with_stdin_read(|| approve::block(&store)))
@@ -646,6 +653,7 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
         Command::Changes { diff: true, .. } => approve::diff(&store),
         Command::Changes { .. } => approve::changes(&store, false, json),
         Command::Status => cmd_status(&store, json),
+        Command::Config => settings::config(&store, json),
         Command::Revoke { file, key } => match (file, key) {
             (Some(file), None) => cmd_revoke(&store, &file, json),
             (None, Some(key)) => cmd_revoke_key(&store, &key, json),
@@ -1553,9 +1561,14 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                 a["target"].as_str().unwrap_or(""),
                 a["skill"].as_str().unwrap_or(""),
                 a["skill_trust"].as_str().unwrap_or(""),
-                a["on_change"]
-                    .as_str()
-                    .map_or(String::new(), |s| format!("; on a change: {s}"))
+                match (a["on_change"].as_str(), a["agent"].as_str()) {
+                    (None, _) => String::new(),
+                    // heim cannot tell whether that was done.
+                    (Some(s), Some("codex")) => {
+                        format!("; on a change: {s}, once you trust it with /hooks in Codex")
+                    }
+                    (Some(s), _) => format!("; on a change: {s}"),
+                }
             );
         }
     }

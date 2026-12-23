@@ -109,7 +109,7 @@ heim scan some-repo --ask claude   # a second opinion from your own agent, start
 ```sh
 heim approve              # once you have looked: remembers what your agents load
 heim changes              # what is new or different since then (--diff: the lines, for a plugin)
-heim approve --block      # and stop the agent until you have looked
+heim approve --block      # optional: also stop the agent until you have looked
 ```
 
 Plugins update by themselves, and a hijacked one does too. `heim approve` signs a list of digests of your

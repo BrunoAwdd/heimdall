@@ -329,6 +329,11 @@ fn hosts(store: &TrustStore) -> Vec<(&'static Host, PathBuf)> {
         .collect()
 }
 
+/// The agents of this machine that heim can block.
+pub(super) fn blockable(store: &TrustStore) -> Vec<&'static str> {
+    hosts(store).iter().map(|(h, _)| h.agent).collect()
+}
+
 fn own_program(host: &Host) -> Result<String> {
     let program = std::env::current_exe().map_err(|e| Error::io(Path::new("heim"), e))?;
     host.word_for(&program)
@@ -351,16 +356,39 @@ enum Does {
     Blocks,
 }
 
-/// What the settings will be, before anything is asked. `block` is `None` when
-/// the user did not say: then each agent stays as it is. Also says which agents
-/// have to stay without.
-fn plan_hooks(store: &TrustStore, block: Option<bool>) -> Result<(Vec<Edit>, Vec<String>)> {
+/// Whether `host` is one of the agents that the user named; no name is all.
+fn is_named(agents: &[String], host: &Host) -> bool {
+    agents.is_empty() || agents.iter().any(|a| a == host.agent)
+}
+
+/// The names must be of agents that heim can block and that are in use.
+fn check_names(store: &TrustStore, agents: &[String]) -> Result<()> {
+    let known = blockable(store);
+    match agents.iter().find(|a| !known.contains(&a.as_str())) {
+        None => Ok(()),
+        Some(a) => Err(Error::Refused(format!(
+            "heim cannot block `{}` here; the agents on this machine that it can block: {}",
+            shown_up_to(a, 40),
+            if known.is_empty() {
+                "none".to_owned()
+            } else {
+                known.join(", ")
+            }
+        ))),
+    }
+}
+
+/// What the settings will be, before anything is asked. An agent that the user
+/// did not name with `--block` stays as it is. Also says which agents have to
+/// stay without.
+fn plan_hooks(store: &TrustStore, block: Option<&[String]>) -> Result<(Vec<Edit>, Vec<String>)> {
     let (mut edits, mut without) = (Vec::new(), Vec::new());
     for (host, path) in hosts(store) {
         let program = own_program(host)?;
         let old = policy::read_existing(&policy::resolve(&path))?;
         let text = old.clone().unwrap_or_default();
-        let block = block.unwrap_or_else(|| hook::has_block(&text));
+        let asked = block.is_some_and(|agents| is_named(agents, host));
+        let block = asked || hook::has_block(&text);
         let new = match host.takes(block) {
             true => hook::set(host, &text, &program, block),
             false if text.is_empty() || hook::has_block(&text) => hook::remove(&text),
@@ -399,10 +427,11 @@ fn agents(edits: &[Edit], does: Does) -> Vec<&'static str> {
 pub(super) fn approve(
     store: &TrustStore,
     no_hook: bool,
-    block: Option<bool>,
+    block: Option<&[String]>,
     json: bool,
 ) -> Result<u8> {
     require_init(store)?;
+    check_names(store, block.unwrap_or_default())?;
     require_terminal()?;
     verified_store(store)?;
     let trust = trust_for_scan(store);
@@ -451,8 +480,7 @@ pub(super) fn approve(
         "\nYou are about to approve what the agents on this machine load now: {total} file(s) and folders.\n\
          heim will tell you when any of it changes. It does not make a file TRUSTED, and it does not say that a file is safe."
     );
-    let [warned, blocked, freed] =
-        [Does::Warns, Does::Blocks, Does::Nothing].map(|d| agents(&edits, d).join(", "));
+    let [warned, blocked] = [Does::Warns, Does::Blocks].map(|d| agents(&edits, d).join(", "));
     if !warned.is_empty() {
         summary.push_str(&format!(
             "\nIt also adds a check to the settings of {warned}, which tells you when a session starts (`--no-hook` leaves it out)."
@@ -460,12 +488,7 @@ pub(super) fn approve(
     }
     if !blocked.is_empty() {
         summary.push_str(&format!(
-            "\nIt also adds a check to the settings of {blocked}, which stops every action of the agent while something is not as you approved it, until you run `heim approve` again (`--no-block` takes that back)."
-        ));
-    }
-    if !freed.is_empty() {
-        summary.push_str(&format!(
-            "\nIt takes the check out of the settings of {freed}."
+            "\nIt also adds a check to the settings of {blocked}, which stops every action of the agent while something is not as you approved it, until you run `heim approve` again (`heim approve --no-block` turns that off)."
         ));
     }
     if !confirm(&summary)? {
@@ -517,7 +540,70 @@ pub(super) fn approve(
         .iter()
         .any(|e| e.host.agent == "codex" && e.new.is_some())
     {
-        println!("Codex does not run a new check until you trust it: open Codex and type /hooks.");
+        println!(
+            "Codex does not run a new check until you trust it, and does not say so: open Codex, type /hooks and trust it."
+        );
+    }
+    Ok(0)
+}
+
+/// `heim approve --no-block`. Approves nothing, so that nobody has to accept a
+/// change to be able to work again.
+pub(super) fn unblock(store: &TrustStore, agents: &[String], json: bool) -> Result<u8> {
+    require_init(store)?;
+    require_terminal()?;
+    check_names(store, agents)?;
+    let mut edits = Vec::new();
+    for (host, path) in hosts(store) {
+        let text = policy::read_existing(&policy::resolve(&path))?.unwrap_or_default();
+        if !is_named(agents, host) || !hook::has_block(&text) {
+            continue;
+        }
+        let new = match host.takes(false) {
+            true => hook::set(host, &text, &own_program(host)?, false)?,
+            false => hook::remove(&text)?,
+        };
+        edits.push(Edit {
+            host,
+            path,
+            old: Some(text),
+            new: (!is_left_over(host, &new)).then_some(new),
+            does: Does::Nothing,
+        });
+    }
+    let names = self::agents(&edits, Does::Nothing).join(", ");
+    if edits.is_empty() {
+        println!("heim blocks no agent here.");
+        return Ok(0);
+    }
+    if !confirm(&format!(
+        "You are about to stop blocking {names}. This approves nothing: heim still tells you what is new or changed."
+    ))? {
+        return Err(Error::Refused("nothing was changed".into()));
+    }
+    // Without a list that can be used there is nothing to keep in step.
+    if let Ok(Some(list)) = approved::load(store) {
+        let key = unlock(store)?;
+        let mut files = approved::Seen::default();
+        files.files = list.files;
+        for e in &edits {
+            // One that was changed by somebody else stays a change.
+            if files.holds(&e.path, e.old.as_deref()) {
+                files.put(&e.path, e.new.as_deref());
+            }
+        }
+        approved::save(store, files.files, &key, list.at)?;
+    }
+    log_event(store, "unblock", json!({ "agents": names }));
+    edits.iter().try_for_each(write_hooks)?;
+    match json {
+        true => println!(
+            "{}",
+            json!({ "unblocked": self::agents(&edits, Does::Nothing) })
+        ),
+        false => println!(
+            "heim does not block {names} any more. Restart the sessions that are open. `heim changes` shows what is not approved."
+        ),
     }
     Ok(0)
 }

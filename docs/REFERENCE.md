@@ -20,11 +20,12 @@ heim install --agent opencode     # or one by name (see "Supported agents"); `al
 heim install --file ~/x/rules.md --name mytool   # any other agent that reads a markdown file
 heim install --project .          # the policy in one repository, for Cursor and Copilot
 heim review AGENTS.md [--json]    # framed, escaped data + deterministic risk scan (no model is called)
+heim config [--json]               # see and change your settings, in your terminal
 heim status [--json]               # includes `health` (ok/degraded/broken) and `problems`
 heim scan ./some-repo             # triage every .md under a folder as suspect (reads only)
 heim scan ./some-repo --ask claude   # ...and ask your own agent, read-only, to judge the flagged files
 heim scan --global [--root DIR]   # what the agents on this machine load by themselves
-heim approve [--block|--no-block|--no-hook]   # remember what they load now; see "What changed since you looked"
+heim approve [--block[=<agents>]|--no-block[=<agents>]|--no-hook]   # remember what they load now; see "What changed since you looked"
 heim changes [--diff]             # what is new or different since then
 heim revoke AGENTS.md             # interactive terminal only
 heim revoke --key <key_id>        # revoke a whole authority (terminal + passphrase)
@@ -391,10 +392,15 @@ approved is still on disk; agents delete it after a while, and `heim` keeps no c
 
 ### Stop the agent: `approve --block`
 
+This is optional. Without `--block`, heim only warns, and `heim setup` never turns it on.
+
 With `heim approve --block` the agents in the table also run `heim changes --block` before every action (a command, an edit,
 a call to an MCP server). While something they load is not as you approved it, or `heim` cannot tell, the action does not run,
 and the agent is told to send you to `heim changes` and `heim approve`. It stays on until `heim approve --no-block`.
-`heim status` shows `on a change: blocks`.
+`--block=claude` and `--no-block=codex` are for the agents you name, separated by commas; the others stay as they are.
+`--no-block` approves nothing, so you can always go back to work first and look at the change later.
+`heim status` shows `on a change: blocks`. Codex runs the check only after you trust it: open Codex and type `/hooks`. Until then it
+skips the check without a word, and `heim` cannot see that.
 
 **What it stops:** a skill, plugin or instruction file that changed can still talk to the agent, but the agent cannot act
 on it. In Claude Code, a change that takes the check out of `settings.json` during a session is not loaded either.
@@ -424,6 +430,20 @@ Windows: `C:\Program Files\ClaudeCode\`):
 Each user still approves with their own key. Use the [anchor](#the-anchor-optional-with-root) too, so that a replaced key is noticed.
 
 ## Configuration
+
+`heim config` shows your settings in a list and changes the one whose number you type:
+
+```text
+Settings of heim
+
+  1  block claude      on
+  2  block codex       off
+  3  signatures last   no limit
+```
+
+Turning a block on asks for your passphrase, like `heim approve --block=claude`; turning it off is
+`heim approve --no-block=claude`. Outside a terminal, and so for an agent, it only shows the list. Whether an agent is blocked
+is read from the settings of that agent, not from a file of `heim`.
 
 `~/.config/heimdall/config.toml` is read strictly: unknown fields, `telemetry = true` and
 `mode = "enforced"` are errors (neither exists). Settings: `mode = "advisory"`,
