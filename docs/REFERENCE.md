@@ -27,6 +27,10 @@ heim revoke --key <key_id>        # revoke a whole authority (terminal + passphr
 heim authority list               # trusted authorities and trust store state
 heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
 heim authority remove colleague   # stop trusting it (by name or key id)
+heim verify ./skill --format oms  # a folder signed with another tool (see FORMATS.md)
+heim audit . --format native,oms,sigstore   # accept several kinds of signature
+heim publisher list|add|remove    # whose signatures in those formats you accept, and where
+heim publisher sigstore-root trusted_root.json   # import the Sigstore root (terminal + passphrase)
 heim uninstall                    # remove policy + skill from agents; keys are kept
 heim uninstall --purge            # ALSO delete trust store and private key (terminal only, type `purge`)
 ```
@@ -103,6 +107,12 @@ The pin is mandatory and must be kept where a change to the repository cannot al
 it; see [docs/CI.md](docs/CI.md) for GitHub Actions, GitLab and pre-commit examples, how to
 keep the bundle fresh after a revocation, and what a bundle cannot do.
 
+## Other signature formats
+
+Builds with `--features oms` or `--features sigstore` can verify OpenSSF Model Signing
+folders and Sigstore bundles, offline, from publishers you configure with a scope. The
+default build has neither, and says so if asked. See [FORMATS.md](FORMATS.md).
+
 ## Platforms
 
 Linux, macOS and Windows build from the same source, and `.github/workflows/ci.yml` runs
@@ -146,7 +156,7 @@ prints the commands for you to run (a shell script, or PowerShell for an elevate
 `[[authority]]` entry per key, so users of a shared machine can each have theirs.
 
 - Raise it after every change that seals the store (`revoke`, `authority add|remove`,
-  `store seal`); `status` says `degraded` while it is behind, and a rollback within that
+  `publisher`, `store seal`); `status` says `degraded` while it is behind, and a rollback within that
   gap is not detected.
 - An anchor that exists but cannot be believed (owner, permissions, format) is an error,
   not a fallback to the mode without it.

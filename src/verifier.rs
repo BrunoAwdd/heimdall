@@ -69,6 +69,15 @@ pub struct Report {
     pub key_id: Option<String>,
     pub scope: Option<String>,
     pub expires_at: Option<u64>,
+    /// Only for formats other than the native one: `oms` or `sigstore`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<&'static str>,
+    /// The configured publisher that vouches for the content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    /// Who the signature says signed: a certificate subject or an identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
 }
 
 impl Report {
@@ -81,6 +90,9 @@ impl Report {
             key_id: None,
             scope: None,
             expires_at: None,
+            format: None,
+            publisher: None,
+            signer: None,
         }
     }
 }
@@ -116,7 +128,7 @@ pub fn classify(c: &Checks) -> TrustState {
     }
 }
 
-fn state_detail(state: TrustState) -> &'static str {
+pub(crate) fn state_detail(state: TrustState) -> &'static str {
     match state {
         TrustState::Trusted => "valid signature from a recognized authority",
         TrustState::UnknownSigner => "signer is not a recognized authority",

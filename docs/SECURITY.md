@@ -14,7 +14,8 @@ and the state Heimdall reported versus the state you expected.
 Only the state `TRUSTED` may grant instructional authority. Any failure to read,
 parse or verify must yield a non-trusted state (fail closed). A report showing a
 path to `TRUSTED` that bypasses signature, digest, revocation, expiry or scope
-checks is a security bug.
+checks is a security bug. The same holds for signatures in other formats
+(`FORMATS.md`), where the signer must also be a configured publisher.
 
 ## Out of scope (documented limits)
 

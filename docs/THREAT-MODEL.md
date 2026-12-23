@@ -24,6 +24,15 @@
 | Trust bundle replaced whole by someone who can change the repository | Caught only by `--pin` (mandatory): the bundle must be signed by exactly the pinned key. The pin must live outside what a change can edit (repository variable, protected workflow). Without that, the bundle proves nothing |
 | Stale bundle (a later revocation or authority removal not in it) | Not detected by the bundle itself. `--min-sequence` makes CI fail on an older bundle; the operator must export again after each revoke / authority change |
 | Bundle files edited or removed after export | The signed manifest no longer matches: exit 1 with the reason, never a verdict |
+| Valid OMS or Sigstore signature from somebody you did not configure | `UNKNOWN_SIGNER`: cryptographic validity alone never gives `TRUSTED` |
+| Configured publisher signing outside its scope | `SCOPE_MISMATCH` |
+| File added to, removed from or changed in a folder signed with OMS | `TAMPERED`, including symbolic links, `.github` and paths the signer chose to ignore. Exempt, and named in the report: top-level `.git`, `.gitignore`, `.gitattributes` |
+| `.publisher` file or Sigstore root edited, added or removed by hand | Same as any authority: the manifest no longer matches, `ERROR` |
+| Private CA of a publisher issues a certificate to an attacker | **Not mitigated** beyond the scope you gave it: `--ca` trusts everything it issues. No CRL or OCSP; revoke the key or the CA with `heim revoke --key` |
+| Sigstore root withdrawn or rotated after you imported it | Bounded, not detected: verification stops when the import is older than its limit (90 days by default) |
+| Sigstore root file that was already bad or old when imported | **Not mitigated**: the import shows its SHA-256, the operator must get it from a client that checks it |
+| Older version, correctly signed by a publisher, put back | **Not detected**: still `TRUSTED` until you revoke one of its files |
+| Flaw in the optional verification libraries | Only builds with those features, and only commands that name the format |
 | `adapters/<name>.toml` records edited or planted | Cannot raise trust: a record only decides where the policy block is written or removed (custom entries need absolute paths and valid names; bad records are ignored). Not covered by the manifest |
 | Agent not supported, or does not read the installed file | Not covered: `install --file` can point at any markdown file, but nothing checks that the agent loads it. Advisory only |
 | `config.toml` edited | Cannot raise trust: `verify` does not read it, nothing in it grants trust, and unknown keys are errors |

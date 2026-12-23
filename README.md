@@ -119,6 +119,7 @@ Later, `heim status --json` has a `next_steps` list for you or your agent.
 | **An optional root anchor** | `heim anchor` shows how to pin your key and a minimum sequence in a file only an administrator can write, so a replaced authority or a rolled-back store fails too. Without root, everything works as before. |
 | **Revocation** | Revoke one document version or a whole key. |
 | **CI and teams** | `heim bundle export` writes the public half; CI verifies with `heim audit . --bundle .heimdall --pin <key id>`, with no key and no home folder. See [docs/CI.md](docs/CI.md). |
+| **Skills signed by others** | Optional: verify OpenSSF Model Signing folders and Sigstore bundles offline, only from publishers you name and only where you allow them. See [docs/FORMATS.md](docs/FORMATS.md). |
 | **Nine agents, any other by file** | Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, Windsurf, Goose, Amp, Grok; `install --file` for anything that reads a markdown file. |
 | **No telemetry, no network** | There is no such code, and the config file rejects `telemetry = true`. |
 
@@ -153,6 +154,7 @@ repository that carries signatures, signed files turn `TAMPERED`; see
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): every command, configuration, design notes
 - [docs/CI.md](docs/CI.md): verifying in CI and on other machines
+- [docs/FORMATS.md](docs/FORMATS.md): verifying OpenSSF Model Signing and Sigstore signatures
 - [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md): what it stops, what it does not, residual risks
 - [docs/SECURITY.md](docs/SECURITY.md): reporting a vulnerability
 - [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md): what is done and what is next

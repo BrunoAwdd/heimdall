@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **OpenSSF Model Signing** (#1): `heim verify <folder> --format oms` checks a whole skill or
+  plugin folder signed by another tool with a public key or a private CA. Needs a build with
+  `--features oms`.
+- **Sigstore** (#2): `heim verify <file> --format sigstore` checks a bundle offline against a
+  root you import, and OMS folders signed with a Sigstore identity. Needs a build with
+  `--features sigstore`.
+- `heim publisher` manages who is accepted in those formats and for what. A valid signature
+  from anybody else is `UNKNOWN_SIGNER`. Publishers are part of the signed store and of trust
+  bundles. `audit --format native,oms,sigstore` accepts several formats at once.
+- The default build has no new dependencies, and native commands and their JSON are unchanged.
+  Details and limits in `docs/FORMATS.md`.
 - **Optional anchor** (#4): a root-owned file (`/etc/heimdall/anchor`, on Windows
   `%ProgramData%\heimdall\anchor`) listing your authority and a minimum manifest sequence.
   With it, a replaced authority or a rolled-back trust store is an error; without it nothing

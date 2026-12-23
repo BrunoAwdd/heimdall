@@ -24,6 +24,7 @@ use crate::error::{Error, Result};
 use crate::keyfile::{self, Format, KdfParams};
 use crate::manifest::{self, Manifest, Snapshot};
 use crate::platform;
+use crate::publisher::{self, External, Publisher, SigstoreRoot};
 
 /// Every filesystem location Heimdall reads or writes. Built explicitly so that
 /// tests never depend on (or touch) the real environment.
@@ -183,6 +184,28 @@ pub struct BundleInfo {
     pub sequence: u64,
     /// Authority keys besides the signing one.
     pub authorities: usize,
+    /// Publishers trusted through other signature formats.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub publishers: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl BundleInfo {
+    fn new(key_id: String, sequence: u64, snapshot: &Snapshot) -> BundleInfo {
+        let count = |suffix: &str| {
+            let names = snapshot.authority_files.keys();
+            names.filter(|n| n.ends_with(suffix)).count()
+        };
+        BundleInfo {
+            key_id,
+            sequence,
+            authorities: count(".pub"),
+            publishers: count(publisher::SUFFIX),
+        }
+    }
 }
 
 pub fn create_private_dir(path: &Path) -> Result<()> {
@@ -620,6 +643,15 @@ impl TrustStore {
         ))
     }
 
+    /// The publishers trusted through other signature formats, from a store
+    /// that passed the same checks as [`TrustStore::load_verified`].
+    pub fn load_external(&self) -> Result<External> {
+        let snapshot = self.read_snapshot()?;
+        let manifest = Self::check_snapshot(&snapshot, self.read_manifest_text()?.as_deref())?;
+        self.check_anchor(&manifest)?;
+        parse_external(&snapshot)
+    }
+
     /// Writes the public half of the store to `dir/trust/` so that CI and other
     /// machines can verify without the private key or this store: `public.key`,
     /// `authorities/`, `revocations.json` and the signed `manifest`. Refuses a
@@ -631,7 +663,7 @@ impl TrustStore {
         let manifest = Self::check_snapshot(&snapshot, text.as_deref())?;
         self.check_anchor(&manifest)?;
         parse_authorities(&snapshot)?;
-        parse_revocations(snapshot.revocations.as_deref())?;
+        parse_external(&snapshot)?;
         let public = crypto::decode_public_key(&String::from_utf8_lossy(&snapshot.public_key))?;
 
         let trust = dir.join("trust");
@@ -662,15 +694,11 @@ impl TrustStore {
             text.unwrap_or_default().as_bytes(),
             0o644,
         )?;
-        Ok(BundleInfo {
-            key_id: crypto::key_id(&public),
-            sequence: manifest.sequence,
-            authorities: snapshot
-                .authority_files
-                .keys()
-                .filter(|n| n.ends_with(".pub"))
-                .count(),
-        })
+        Ok(BundleInfo::new(
+            crypto::key_id(&public),
+            manifest.sequence,
+            &snapshot,
+        ))
     }
 
     /// Opens an exported bundle for verification. The manifest must be signed
@@ -682,6 +710,30 @@ impl TrustStore {
         pin: &str,
         min_sequence: Option<u64>,
     ) -> Result<(HashMap<String, VerifyingKey>, Revocations, BundleInfo)> {
+        let (snapshot, info) = Self::open_bundle_snapshot(dir, pin, min_sequence)?;
+        Ok((
+            parse_authorities(&snapshot)?,
+            parse_revocations(snapshot.revocations.as_deref())?,
+            info,
+        ))
+    }
+
+    /// The publishers of a bundle, after the checks of
+    /// [`TrustStore::open_bundle`].
+    pub fn open_bundle_external(
+        dir: &Path,
+        pin: &str,
+        min_sequence: Option<u64>,
+    ) -> Result<External> {
+        let (snapshot, _) = Self::open_bundle_snapshot(dir, pin, min_sequence)?;
+        parse_external(&snapshot)
+    }
+
+    fn open_bundle_snapshot(
+        dir: &Path,
+        pin: &str,
+        min_sequence: Option<u64>,
+    ) -> Result<(Snapshot, BundleInfo)> {
         let store = TrustStore::new(Paths::for_bundle(dir));
         let snapshot = store.read_snapshot().map_err(|e| match e {
             Error::NotInitialized => Error::StoreIntegrity(format!(
@@ -711,20 +763,8 @@ impl TrustStore {
                 manifest.sequence
             )));
         }
-        let info = BundleInfo {
-            key_id,
-            sequence: manifest.sequence,
-            authorities: snapshot
-                .authority_files
-                .keys()
-                .filter(|n| n.ends_with(".pub"))
-                .count(),
-        };
-        Ok((
-            parse_authorities(&snapshot)?,
-            parse_revocations(snapshot.revocations.as_deref())?,
-            info,
-        ))
+        let info = BundleInfo::new(key_id, manifest.sequence, &snapshot);
+        Ok((snapshot, info))
     }
 
     /// Reads a bundle's manifest and checks it, without a pin: for `bundle info`.
@@ -734,15 +774,11 @@ impl TrustStore {
         let text = store.read_manifest_text()?;
         let manifest = Self::check_snapshot(&snapshot, text.as_deref())?;
         let public = crypto::decode_public_key(&String::from_utf8_lossy(&snapshot.public_key))?;
-        Ok(BundleInfo {
-            key_id: crypto::key_id(&public),
-            sequence: manifest.sequence,
-            authorities: snapshot
-                .authority_files
-                .keys()
-                .filter(|n| n.ends_with(".pub"))
-                .count(),
-        })
+        Ok(BundleInfo::new(
+            crypto::key_id(&public),
+            manifest.sequence,
+            &snapshot,
+        ))
     }
 
     /// Signs the current contents of the store. The caller must have unlocked
@@ -752,7 +788,7 @@ impl TrustStore {
         self.ensure_matches_public(key)?;
         let snapshot = self.read_snapshot()?;
         parse_authorities(&snapshot)?;
-        parse_revocations(snapshot.revocations.as_deref())?;
+        parse_external(&snapshot)?;
         let last = self
             .read_manifest_text()
             .ok()
@@ -941,6 +977,46 @@ impl TrustStore {
         self.seal(key)?;
         Ok(key_id)
     }
+
+    /// Trusts a publisher of another signature format and re-seals.
+    pub fn add_publisher(&self, key: &SigningKey, new: &Publisher) -> Result<()> {
+        let text = new.to_text()?;
+        self.load_external()?;
+        let path = self.paths.authorities_dir().join(new.file_name());
+        if path.symlink_metadata().is_ok() {
+            return Err(Error::Refused(format!(
+                "{} already exists; remove it first",
+                new.file_name()
+            )));
+        }
+        create_private_dir(&self.paths.authorities_dir())?;
+        write_atomic(&path, text.as_bytes(), 0o644)?;
+        self.seal(key)?;
+        Ok(())
+    }
+
+    /// Stops trusting a publisher and re-seals.
+    pub fn remove_publisher(&self, key: &SigningKey, name: &str) -> Result<()> {
+        let external = self.load_external()?;
+        let Some(found) = external.publishers.iter().find(|p| p.name == name) else {
+            return Err(Error::Refused(format!("no publisher is named `{name}`")));
+        };
+        let path = self.paths.authorities_dir().join(found.file_name());
+        fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
+        self.seal(key)?;
+        Ok(())
+    }
+
+    /// Installs or replaces the Sigstore trusted root and re-seals.
+    pub fn set_sigstore_root(&self, key: &SigningKey, root: &SigstoreRoot) -> Result<()> {
+        let text = root.to_text()?;
+        self.load_verified()?;
+        create_private_dir(&self.paths.authorities_dir())?;
+        let path = self.paths.authorities_dir().join(publisher::ROOT_FILE);
+        write_atomic(&path, text.as_bytes(), 0o644)?;
+        self.seal(key)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -968,8 +1044,16 @@ pub fn authority_file_name(name: &str) -> Result<String> {
 /// A file name from the store, made safe to print and to hand to an agent:
 /// escaped, and cut short, so it cannot carry a sentence.
 fn shown(name: &str) -> String {
-    let escaped: String = name.chars().take(40).flat_map(char::escape_debug).collect();
-    if name.chars().count() > 40 {
+    shown_up_to(name, 40)
+}
+
+pub(crate) fn shown_up_to(name: &str, max: usize) -> String {
+    let escaped: String = name
+        .chars()
+        .take(max)
+        .flat_map(char::escape_debug)
+        .collect();
+    if name.chars().count() > max {
         format!("{escaped}...")
     } else {
         escaped
@@ -1011,6 +1095,29 @@ fn parse_authorities(snapshot: &Snapshot) -> Result<HashMap<String, VerifyingKey
         map.insert(crypto::key_id(&key), key);
     }
     Ok(map)
+}
+
+/// Publishers of other formats and what they need; anything malformed is an
+/// error.
+fn parse_external(snapshot: &Snapshot) -> Result<External> {
+    let mut out = External {
+        revocations: parse_revocations(snapshot.revocations.as_deref())?,
+        ..External::default()
+    };
+    for (file, bytes) in &snapshot.authority_files {
+        let named = |e: Error| Error::Config(format!("trust/authorities/{file}: {e}"));
+        let text = || {
+            std::str::from_utf8(bytes)
+                .map_err(|_| Error::Config(format!("trust/authorities/{file}: not UTF-8")))
+        };
+        if let Some(name) = file.strip_suffix(publisher::SUFFIX) {
+            out.publishers
+                .push(Publisher::parse(name, text()?).map_err(named)?);
+        } else if file == publisher::ROOT_FILE {
+            out.sigstore_root = Some(SigstoreRoot::parse(text()?).map_err(named)?);
+        }
+    }
+    Ok(out)
 }
 
 fn parse_revocations(bytes: Option<&[u8]>) -> Result<Revocations> {
