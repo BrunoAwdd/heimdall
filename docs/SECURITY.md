@@ -5,8 +5,8 @@ the only control protecting an agent.
 
 ## Reporting
 
-Report vulnerabilities privately to the maintainers rather than in a public
-issue. Include the version (`heim --version`), the document and `.sig` involved,
+Report vulnerabilities [privately on GitHub](https://github.com/BrunoAwdd/heimdall/security/advisories/new)
+rather than in a public issue. Include the version (`heim --version`), the document and `.sig` involved,
 and the state Heimdall reported versus the state you expected.
 
 ## Invariant

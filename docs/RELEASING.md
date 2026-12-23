@@ -35,7 +35,7 @@ SmartScreen; an installation with npm normally is not.
 The packages are `@atcapital/heim` and one for each system, such as `@atcapital/heim-linux-x64`. npm
 only lets a workflow publish a package that exists, so the first version goes up by hand:
 
-1. Create the organization `atcapital` on npmjs.com (free for public packages) and turn on two-factor login.
+1. The packages belong to the npm account `atcapital`. Turn on two-factor login there and keep the recovery codes somewhere safe.
 2. Download the `.tgz` files of the published release into an empty folder. The programs first:
 
    ```sh
