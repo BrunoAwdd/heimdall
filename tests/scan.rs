@@ -122,7 +122,7 @@ fn a_trusted_signature_does_not_lower_the_triage() {
     let doc = env.doc("AGENTS.md", EVIL);
     env.sign_default(&doc);
     let verifier = env.verifier_at(T0 + 1);
-    let report = ScanReport::run(&env.work, Some(&verifier)).unwrap();
+    let report = ScanReport::run(&env.work, Some(&|p: &Path| verifier.verify(p))).unwrap();
     let f = &report.files[0];
     assert_eq!(f.trust_state.as_deref(), Some("TRUSTED"));
     assert_eq!(f.triage, Triage::HighRisk);

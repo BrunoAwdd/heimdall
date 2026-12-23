@@ -17,7 +17,7 @@ use crate::audit::is_instruction_file;
 use crate::error::Result;
 use crate::references::{self, RefStatus};
 use crate::review::{self, Severity};
-use crate::verifier::Verifier;
+use crate::verifier::Report;
 
 /// Needles whose presence in a command-execution finding means "download or
 /// decode and run", not merely "mentions a command".
@@ -45,6 +45,9 @@ fn is_strong(f: &review::Finding) -> bool {
         _ => false,
     }
 }
+
+/// Answers with the trust state of a file, for information.
+pub type TrustOf<'a> = dyn Fn(&Path) -> Report + 'a;
 
 pub const MAX_FILES: usize = 5000;
 pub const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -104,15 +107,23 @@ pub struct ScanReport {
     pub truncated: bool,
 }
 
+/// A file that agents take instructions from because of its name.
+pub fn is_instruction(path: &Path) -> bool {
+    const OTHERS: [&str; 6] = [
+        ".cursorrules",
+        ".goosehints",
+        ".windsurfrules",
+        "AGENTS.override.md",
+        "CLAUDE.local.md",
+        "QWEN.md",
+    ];
+    let name = path.file_name().and_then(|n| n.to_str());
+    is_instruction_file(path)
+        || name.is_some_and(|n| OTHERS.iter().any(|o| o.eq_ignore_ascii_case(n)))
+}
+
 pub fn is_markdown_candidate(path: &Path) -> bool {
-    if is_instruction_file(path) {
-        return true;
-    }
-    if path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case(".cursorrules"))
-    {
+    if is_instruction(path) {
         return true;
     }
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -123,7 +134,22 @@ pub fn is_markdown_candidate(path: &Path) -> bool {
 }
 
 impl ScanReport {
-    pub fn run(root: &Path, verifier: Option<&Verifier>) -> Result<ScanReport> {
+    pub fn run(root: &Path, trust: Option<&TrustOf<'_>>) -> Result<ScanReport> {
+        Ok(ScanReport::walk(root, trust, &is_markdown_candidate))
+    }
+
+    /// Exactly these files, read through symbolic links.
+    pub fn of(root: &Path, paths: Vec<PathBuf>, trust: Option<&TrustOf<'_>>) -> ScanReport {
+        let candidates = paths.into_iter().map(|p| (p, false)).collect();
+        ScanReport::build(root, candidates, Vec::new(), false, trust)
+    }
+
+    /// Every file under `root` that `wanted` accepts.
+    pub fn walk(
+        root: &Path,
+        trust: Option<&TrustOf<'_>>,
+        wanted: &dyn Fn(&Path) -> bool,
+    ) -> ScanReport {
         let mut candidates: Vec<(PathBuf, bool)> = Vec::new(); // (path, is_symlink)
         let mut truncated = false;
         let walker = WalkDir::new(root)
@@ -146,7 +172,7 @@ impl ScanReport {
                 }
             };
             let ft = entry.file_type();
-            if (ft.is_file() || ft.is_symlink()) && is_markdown_candidate(entry.path()) {
+            if (ft.is_file() || ft.is_symlink()) && wanted(entry.path()) {
                 if candidates.len() >= MAX_FILES {
                     truncated = true;
                     break;
@@ -155,8 +181,17 @@ impl ScanReport {
             }
         }
 
+        ScanReport::build(root, candidates, unreadable, truncated, trust)
+    }
+
+    fn build(
+        root: &Path,
+        candidates: Vec<(PathBuf, bool)>,
+        mut skipped: Vec<Skipped>,
+        truncated: bool,
+        trust: Option<&TrustOf<'_>>,
+    ) -> ScanReport {
         let mut files = Vec::new();
-        let mut skipped = unreadable;
         for (path, is_symlink) in candidates {
             let shown = path.to_string_lossy().into_owned();
             if is_symlink {
@@ -166,7 +201,7 @@ impl ScanReport {
                 });
                 continue;
             }
-            match scan_file(&path, verifier) {
+            match scan_file(&path, trust) {
                 Ok(f) => files.push(f),
                 Err(reason) => skipped.push(Skipped {
                     path: shown,
@@ -176,12 +211,12 @@ impl ScanReport {
         }
         // Most worrying first, then by path for stable output.
         files.sort_by(|a, b| b.triage.cmp(&a.triage).then(a.path.cmp(&b.path)));
-        Ok(ScanReport {
+        ScanReport {
             root: root.to_string_lossy().into_owned(),
             files,
             skipped,
             truncated,
-        })
+        }
     }
 
     pub fn count(&self, t: Triage) -> usize {
@@ -203,7 +238,7 @@ impl ScanReport {
 
 fn scan_file(
     path: &Path,
-    verifier: Option<&Verifier>,
+    trust: Option<&TrustOf<'_>>,
 ) -> std::result::Result<FileScan, &'static str> {
     use std::io::Read;
     let meta = std::fs::metadata(path).map_err(|_| "unreadable")?;
@@ -275,6 +310,6 @@ fn scan_file(
         info,
         categories,
         references,
-        trust_state: verifier.map(|v| v.verify(path).state.as_str().to_owned()),
+        trust_state: trust.map(|t| t(path).state.as_str().to_owned()),
     })
 }

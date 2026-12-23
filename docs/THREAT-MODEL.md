@@ -36,6 +36,9 @@
 | Publisher's signing key stolen, or a malicious publisher | **Not mitigated**: the signature is valid. Each version still needs your confirmation, with the changed files and the keyword scan in front of you |
 | Wrong key in the built-in catalog | **Not mitigated** beyond review of each entry and the key shown when you first add from that publisher |
 | Hostile repository attacking the download (paths, links, hooks, filters, size) | No checkout is made; unsafe paths, links and submodules are refused, and size and file count are limited. A flaw in `git` itself remains |
+| Malicious skill that nobody signed, installed with `heim add <address>` | **Up to you.** The scan and the list of files that can run are hints; the keyword scan misses plain social engineering. Your signature then makes it `TRUSTED` |
+| Older version of a skill you signed yourself, put back with its signature | `heim list` reports `SCOPE_MISMATCH`. `heim verify`: **not detected**, still `TRUSTED` until you revoke that `SKILL.md` |
+| File added to a skill you signed yourself | `UNSIGNED` when verified; `heim list` reports the folder as `TAMPERED`. `heim verify SKILL.md` stays `TRUSTED` |
 | Agent running `heim add` by itself | Needs a terminal and the passphrase, like `sign`. `--plan` is allowed and changes nothing |
 | `heim.lock` edited | Cannot raise trust. `update` and `remove` touch only folders that are unmodified copies of a signed version heim installed |
 | Flaw in the optional verification libraries | Only builds with those features, and only commands that name the format |

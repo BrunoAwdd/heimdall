@@ -2,7 +2,8 @@
 //! how one version replaces another.
 //!
 //! `heim.lock` is a record, not a source of trust. A folder is TRUSTED because
-//! the signed trust store names its publisher and its exact version. The lock
+//! the signed trust store names its publisher and its exact version, or because
+//! the operator signed it with their own key (see [`crate::own`]). The lock
 //! says where to look for updates and which format a file must be checked in,
 //! so editing it can break an installation but never vouch for one. For the
 //! same reason a folder is only ever replaced or deleted after its signature
@@ -18,18 +19,21 @@ use crate::adapters::{self, Agent};
 use crate::error::{Error, Result};
 use crate::external::{ExternalVerifier, Format, MAY_BE_UNSIGNED, OMS_FOLDER_SIGNATURES};
 use crate::fetch::{self, RemoteFile, Repository};
+use crate::own::{self, Content};
 use crate::publisher::{External, Publisher, PublisherScope};
 use crate::trust_store::{Paths, TrustStore, write_atomic};
-use crate::verifier::{Report, TrustState};
+use crate::verifier::{Report, TrustState, Verifier};
 
-/// The signature a skill must have to be installed.
+/// The signature of a publisher.
 pub const SIGNATURE: &str = OMS_FOLDER_SIGNATURES[0];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Installed {
     pub name: String,
-    pub publisher: String,
+    /// Who signed it; none when the operator did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
     pub repository: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -47,9 +51,13 @@ pub struct Installed {
 }
 
 impl Installed {
-    /// How the operator names it: `<publisher>/<name>`.
+    /// How the operator names it: `<publisher>/<name>`, or only the name when
+    /// they signed it themselves.
     pub fn id(&self) -> String {
-        format!("{}/{}", self.publisher, self.name)
+        match &self.publisher {
+            Some(publisher) => format!("{publisher}/{}", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 
@@ -84,7 +92,8 @@ impl Lock {
             return Err(bad("unsupported version".into()));
         }
         for s in &lock.skills {
-            let plain = fetch::is_plain_name(&s.name) && fetch::is_plain_name(&s.publisher);
+            let plain = fetch::is_plain_name(&s.name)
+                && s.publisher.as_deref().is_none_or(fetch::is_plain_name);
             let ends = |d: &PathBuf| d.is_absolute() && d.file_name() == Some(s.name.as_ref());
             if !plain || !s.dirs.iter().all(ends) {
                 return Err(bad("an entry has an invalid name or folder".into()));
@@ -102,11 +111,10 @@ impl Lock {
 
     /// By `<publisher>/<name>`, or by the name alone when only one has it.
     pub fn find(&self, id: &str) -> Result<&Installed> {
-        let found: Vec<&Installed> = self
-            .skills
-            .iter()
-            .filter(|s| s.id() == id || s.name == id)
-            .collect();
+        if let Some(exact) = self.skills.iter().find(|s| s.id() == id) {
+            return Ok(exact);
+        }
+        let found: Vec<&Installed> = self.skills.iter().filter(|s| s.name == id).collect();
         match found.as_slice() {
             [one] => Ok(one),
             [] => Err(Error::Refused(format!(
@@ -118,30 +126,30 @@ impl Lock {
         }
     }
 
-    /// The real paths of every installed folder that is there.
-    pub fn real_dirs(&self) -> Vec<PathBuf> {
-        let dirs = self.skills.iter().flat_map(|s| &s.dirs);
+    /// The real paths of the installed folders that are there and that a
+    /// publisher signed (`true`) or the operator did.
+    pub fn real_dirs(&self, by_publisher: bool) -> Vec<PathBuf> {
+        let of_kind = |s: &&Installed| s.publisher.is_some() == by_publisher;
+        let dirs = self.skills.iter().filter(of_kind).flat_map(|s| &s.dirs);
         dirs.filter_map(|d| d.canonicalize().ok()).collect()
     }
+}
 
-    /// The installed folder whose signature vouches for `path`: the folder
-    /// itself, or a file in it that the signature must cover.
-    pub fn folder_of(&self, path: &Path) -> Option<PathBuf> {
-        let real = path.canonicalize().ok()?;
-        let dir = self.real_dirs().into_iter().find(|d| real.starts_with(d))?;
-        let inside = real.strip_prefix(&dir).ok()?;
-        let top = inside.iter().next().and_then(|n| n.to_str());
-        let covered = match top {
-            None => inside.as_os_str().is_empty(),
-            Some(top) => {
-                !MAY_BE_UNSIGNED.contains(&top)
-                    && real.is_file()
-                    && !real
-                        .file_name()
-                        .is_some_and(|f| OMS_FOLDER_SIGNATURES.iter().any(|s| f == *s))
-            }
-        };
-        covered.then_some(dir)
+/// Whether the signature of a publisher over the folder `dir` must cover
+/// `real`: the folder itself, or a file in it. Both are real paths.
+pub fn publisher_covers(dir: &Path, real: &Path) -> bool {
+    let Ok(inside) = real.strip_prefix(dir) else {
+        return false;
+    };
+    match inside.iter().next().and_then(|n| n.to_str()) {
+        None => inside.as_os_str().is_empty(),
+        Some(top) => {
+            !MAY_BE_UNSIGNED.contains(&top)
+                && real.is_file()
+                && !real
+                    .file_name()
+                    .is_some_and(|f| OMS_FOLDER_SIGNATURES.iter().any(|s| f == *s))
+        }
     }
 }
 
@@ -175,14 +183,14 @@ pub fn skill_dirs(paths: &Paths, selector: &str) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
-/// A downloaded skill whose signature was checked. Nothing is installed yet.
+/// A downloaded skill that passed the checks. Nothing is installed yet.
 #[derive(Debug)]
 pub struct Candidate {
     /// What the lock will say.
     pub entry: Installed,
     pub files: Vec<RemoteFile>,
-    /// The verdict on the download, as if the publisher could sign anything.
-    pub report: Report,
+    /// Who signed the download, according to the publisher's signature.
+    pub signer: Option<String>,
     /// The version being replaced, for an update.
     pub replaces: Option<Installed>,
 }
@@ -198,46 +206,60 @@ fn verify_as(external: &External, publisher: &Publisher, dir: &Path, now: u64) -
     ExternalVerifier::new(only, now).verify(dir, Format::Oms, None)
 }
 
-/// Downloads one skill to a temporary folder and verifies it there.
+/// Downloads one skill to a temporary folder and checks it there: against
+/// `publisher`, or without one for a skill that the operator will sign.
 /// `stage` is called with that folder, for reports about the content.
 pub fn check<T>(
     repository: &Repository,
     entry: Installed,
-    publisher: &Publisher,
+    publisher: Option<&Publisher>,
     external: &External,
     now: u64,
     stage: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<(Candidate, T)> {
     let id = entry.id();
-    let files = repository.read(&entry.folder)?;
+    let refused = |why: String| Error::Refused(format!("{id} was NOT installed: {why}"));
+    let mut files = repository.read(&entry.folder)?;
     if files.is_empty() {
         return Err(Error::Refused(format!(
             "{id} does not exist in {}",
             repository.url
         )));
     }
-    if !files.iter().any(|f| f.path == SIGNATURE) {
+    if publisher.is_some() && !files.iter().any(|f| f.path == SIGNATURE) {
         return Err(Error::Refused(format!(
-            "{id} has no signature ({SIGNATURE}); heim installs only signed skills"
+            "{id} has no signature ({SIGNATURE}) of its publisher. To read it and sign it with your own key, give `heim add` the address of its folder instead"
         )));
     }
-    if !files.iter().any(|f| f.path == "SKILL.md") {
+    if !files.iter().any(|f| f.path == own::DOCUMENT) {
         return Err(Error::Refused(format!(
-            "{id} is not a skill: it has no SKILL.md"
+            "{id} is not a skill: it has no {}",
+            own::DOCUMENT
         )));
+    }
+    if publisher.is_none() {
+        // The operator's signature takes this place.
+        files.retain(|f| f.path != own::SIGNATURE);
     }
     let tmp = tempfile::tempdir().map_err(|e| Error::io(Path::new("temporary folder"), e))?;
     let dir = tmp.path().join(&entry.name);
     fetch::write_folder(&dir, &files)?;
-    let report = verify_as(external, publisher, &dir, now);
-    let digest = match (&report.digest, report.state) {
-        (Some(digest), TrustState::Trusted) => digest.clone(),
-        _ => {
-            return Err(Error::Refused(format!(
-                "{id} was NOT installed: {} ({})",
-                report.state.as_str(),
-                report.detail
-            )));
+    let (digest, signer) = match publisher {
+        Some(publisher) => {
+            let report = verify_as(external, publisher, &dir, now);
+            match (report.digest, report.state) {
+                (Some(digest), TrustState::Trusted) => (digest, report.signer),
+                (_, state) => {
+                    return Err(refused(format!("{} ({})", state.as_str(), report.detail)));
+                }
+            }
+        }
+        None => {
+            let content = Content::of(&files).map_err(|e| refused(e.to_string()))?;
+            if external.revocations.digest_revoked(content.document()) {
+                return Err(refused("REVOKED (you revoked this SKILL.md)".into()));
+            }
+            (content.digest(), None)
         }
     };
     let shown = stage(&dir)?;
@@ -249,7 +271,7 @@ pub fn check<T>(
             ..entry
         },
         files,
-        report,
+        signer,
         replaces: None,
     };
     Ok((candidate, shown))
@@ -265,44 +287,89 @@ pub enum OnDisk {
     Changed,
 }
 
-pub fn on_disk(external: &External, entry: &Installed, dir: &Path, now: u64) -> OnDisk {
-    match dir.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Missing,
-        Ok(m) if m.is_dir() && dir.join(".git").symlink_metadata().is_err() => {}
-        _ => return OnDisk::Changed,
-    }
-    let Some(publisher) = external
-        .publishers
-        .iter()
-        .find(|p| p.name == entry.publisher)
-    else {
-        return OnDisk::Changed;
-    };
-    let report = verify_as(external, publisher, dir, now);
-    // These three states are only reached when every file is as signed.
-    let intact = matches!(
-        report.state,
-        TrustState::Trusted | TrustState::Revoked | TrustState::Expired
-    );
-    match report.digest {
-        Some(d) if intact && d == entry.digest => OnDisk::Untouched(true),
-        Some(d) if intact && entry.previous.contains(&d) => OnDisk::Untouched(false),
-        _ => OnDisk::Changed,
-    }
+/// Judges installed folders with the trust store as it is.
+pub struct Judge {
+    pub external: External,
+    pub native: Verifier,
+    pub now: u64,
 }
 
-/// Refuses unless every folder of `entry` can be replaced or deleted without
-/// losing anything the user put there.
-pub fn ensure_untouched(external: &External, entry: &Installed, now: u64) -> Result<()> {
-    for dir in &entry.dirs {
-        if on_disk(external, entry, dir, now) == OnDisk::Changed {
-            return Err(Error::Refused(format!(
-                "{} is not what heim installed, so heim will not touch it. Move or delete that folder yourself and run this again",
-                dir.display()
-            )));
+impl Judge {
+    pub fn new(store: &TrustStore, now: u64) -> Result<Judge> {
+        Ok(Judge {
+            external: store.load_external()?,
+            native: Verifier::from_store(store, now)?,
+            now,
+        })
+    }
+
+    /// The trust state of an installed folder.
+    pub fn verify(&self, entry: &Installed, dir: &Path) -> Report {
+        let mut report = match entry.publisher {
+            Some(_) => ExternalVerifier::new(self.external.clone(), self.now).verify(
+                dir,
+                Format::Oms,
+                None,
+            ),
+            None => own::verify_folder(&self.native, dir),
+        };
+        let version = match entry.publisher {
+            Some(_) => report.digest.clone(),
+            None => own::version_in(dir),
+        };
+        // Trusted, but through a wider scope or an older signature.
+        if report.state.is_trusted() && version.as_ref() != Some(&entry.digest) {
+            report.state = TrustState::ScopeMismatch;
+            report.detail = "a version other than the one heim installed".into();
+        }
+        report
+    }
+
+    pub fn on_disk(&self, entry: &Installed, dir: &Path) -> OnDisk {
+        match dir.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Missing,
+            Ok(m) if m.is_dir() && dir.join(".git").symlink_metadata().is_err() => {}
+            _ => return OnDisk::Changed,
+        }
+        let (state, version) = match &entry.publisher {
+            None => (
+                own::verify_folder(&self.native, dir).state,
+                own::version_in(dir),
+            ),
+            Some(name) => {
+                let known = self.external.publishers.iter().find(|p| p.name == *name);
+                let Some(publisher) = known else {
+                    return OnDisk::Changed;
+                };
+                let report = verify_as(&self.external, publisher, dir, self.now);
+                (report.state, report.digest)
+            }
+        };
+        // These three states are only reached when every file is as signed.
+        let intact = matches!(
+            state,
+            TrustState::Trusted | TrustState::Revoked | TrustState::Expired
+        );
+        match version {
+            Some(d) if intact && d == entry.digest => OnDisk::Untouched(true),
+            Some(d) if intact && entry.previous.contains(&d) => OnDisk::Untouched(false),
+            _ => OnDisk::Changed,
         }
     }
-    Ok(())
+
+    /// Refuses unless every folder of `entry` can be replaced or deleted
+    /// without losing anything the user put there.
+    pub fn ensure_untouched(&self, entry: &Installed) -> Result<()> {
+        for dir in &entry.dirs {
+            if self.on_disk(entry, dir) == OnDisk::Changed {
+                return Err(Error::Refused(format!(
+                    "{} is not what heim installed, so heim will not touch it. Move or delete that folder yourself and run this again",
+                    dir.display()
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Scopes of `publisher` after this change: the pins of versions no longer
@@ -331,7 +398,8 @@ fn seal_pins(
     after: &Lock,
 ) -> Result<()> {
     let of = |lock: &Lock| -> Vec<String> {
-        let own = lock.skills.iter().filter(|s| s.publisher == publisher.name);
+        let own = lock.skills.iter();
+        let own = own.filter(|s| s.publisher.as_deref() == Some(publisher.name.as_str()));
         own.map(|s| s.digest.clone()).collect()
     };
     let (old, new) = (of(before), of(after));
@@ -391,24 +459,34 @@ fn rename(from: &Path, to: &Path) -> Result<()> {
     std::fs::rename(from, to).map_err(|e| Error::io(to, e))
 }
 
-/// Installs `candidates`, all from `publisher`. The operator must have agreed
-/// to exactly these. The trust store is sealed first and the folders move in
-/// last, so a failure leaves something that does not verify, never something
-/// unverified that looks installed.
+/// Who vouches for what is being installed.
+#[derive(Debug, Clone, Copy)]
+pub enum Vouch<'a> {
+    Publisher(&'a Publisher),
+    /// The operator, until then.
+    Operator {
+        expires_at: Option<u64>,
+    },
+}
+
+/// Installs `candidates`, all vouched for by `vouch`. The operator must have
+/// agreed to exactly these. The trust store is sealed first and the folders
+/// move in last, so a failure leaves something that does not verify, never
+/// something unverified that looks installed.
 pub fn apply(
     store: &TrustStore,
     key: &SigningKey,
-    publisher: &Publisher,
+    vouch: Vouch<'_>,
     candidates: &[Candidate],
     now: u64,
 ) -> Result<()> {
-    let external = store.load_external()?;
+    let judge = Judge::new(store, now)?;
     let before = Lock::load(&store.paths)?;
     let mut after = before.clone();
     let mut prepared = Vec::new();
     for c in candidates {
         match &c.replaces {
-            Some(old) => ensure_untouched(&external, old, now)?,
+            Some(old) => judge.ensure_untouched(old)?,
             None => ensure_free(&before, &c.entry)?,
         }
         after.skills.retain(|s| s.id() != c.entry.id());
@@ -419,11 +497,17 @@ pub fn apply(
                 dir: dir.clone(),
             };
             fetch::write_folder(&copy.tmp, &c.files)?;
+            if let Vouch::Operator { expires_at } = vouch {
+                let text = Content::of(&c.files)?.sign(key, dir, now, expires_at)?;
+                write_atomic(&copy.tmp.join(own::SIGNATURE), text.as_bytes(), 0o644)?;
+            }
             prepared.push(copy);
         }
     }
     after.skills.sort_by_key(Installed::id);
-    seal_pins(store, key, publisher, &before, &after)?;
+    if let Vouch::Publisher(publisher) = vouch {
+        seal_pins(store, key, publisher, &before, &after)?;
+    }
     after.save(&store.paths)?;
     for copy in &prepared {
         let old = beside(&copy.dir, "old")?;
@@ -441,9 +525,10 @@ pub fn apply(
             std::fs::remove_dir_all(&old).map_err(|e| Error::io(&old, e))?;
         }
     }
-    let verifier = ExternalVerifier::new(store.load_external()?, now);
-    for dir in candidates.iter().flat_map(|c| &c.entry.dirs) {
-        let r = verifier.verify(dir, Format::Oms, None);
+    let judge = Judge::new(store, now)?;
+    let placed = candidates.iter().map(|c| &c.entry);
+    for (entry, dir) in placed.flat_map(|e| e.dirs.iter().map(move |d| (e, d))) {
+        let r = judge.verify(entry, dir);
         if !r.state.is_trusted() {
             return Err(Error::Refused(format!(
                 "{} is installed but does not verify: {} ({})",
@@ -476,18 +561,18 @@ pub fn ensure_free(lock: &Lock, entry: &Installed) -> Result<()> {
 }
 
 /// Deletes the folders of an installed skill and stops trusting its version.
-pub fn remove(store: &TrustStore, key: &SigningKey, id: &str, now: u64) -> Result<()> {
-    let external = store.load_external()?;
+/// The key is needed for one that a publisher signed; the operator's own
+/// signature goes with the folder.
+pub fn remove(store: &TrustStore, key: Option<&SigningKey>, id: &str, now: u64) -> Result<()> {
+    let judge = Judge::new(store, now)?;
     let before = Lock::load(&store.paths)?;
     let entry = before.find(id)?.clone();
-    ensure_untouched(&external, &entry, now)?;
+    judge.ensure_untouched(&entry)?;
     let mut after = before.clone();
     after.skills.retain(|s| *s != entry);
-    if let Some(p) = external
-        .publishers
-        .iter()
-        .find(|p| p.name == entry.publisher)
-    {
+    let mut publishers = judge.external.publishers.iter();
+    if let Some(p) = publishers.find(|p| Some(&p.name) == entry.publisher.as_ref()) {
+        let key = key.ok_or_else(|| Error::Refused("this needs your key".into()))?;
         seal_pins(store, key, p, &before, &after)?;
     }
     for dir in &entry.dirs {
@@ -522,7 +607,7 @@ pub fn changes(dir: &Path, new: &[RemoteFile]) -> Changes {
         let parts = relative.map(|r| r.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>());
         if let Some(parts) = parts.filter(|_| entry.file_type().is_file()) {
             let name = parts.join("/");
-            if !new.iter().any(|f| f.path == name) {
+            if name != own::SIGNATURE && !new.iter().any(|f| f.path == name) {
                 out.removed.push(name);
             }
         }

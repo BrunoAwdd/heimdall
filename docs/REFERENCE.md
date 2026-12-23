@@ -22,14 +22,16 @@ heim review AGENTS.md [--json]    # framed, escaped data + deterministic risk sc
 heim status [--json]               # includes `health` (ok/degraded/broken) and `problems`
 heim scan ./some-repo             # triage every .md under a folder as suspect (reads only)
 heim scan ./some-repo --ask claude   # ...and ask your own agent, read-only, to judge the flagged files
+heim scan --global [--root DIR]   # what the agents on this machine load by themselves
 heim revoke AGENTS.md             # interactive terminal only
 heim revoke --key <key_id>        # revoke a whole authority (terminal + passphrase)
 heim authority list               # trusted authorities and trust store state
 heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
 heim authority remove colleague   # stop trusting it (by name or key id)
-heim search [text]                # publishers heim knows, or their skills that match
+heim search [text|address]        # publishers heim knows, their skills that match, or the skills of a repository
 heim add nvidia/cuopt [--plan]    # download, verify and install a signed skill (see "Installing skills")
-heim update [nvidia/cuopt] [--plan]   # replace with the latest signed version
+heim add <address> [skill...] [--plan]   # one that nobody signed: read it, then sign it yourself
+heim update [nvidia/cuopt] [--plan]   # replace with the latest version
 heim list                         # skills installed with add, and their trust state
 heim remove nvidia/cuopt          # delete one and stop trusting it
 heim verify ./skill --format oms  # a folder signed with another tool (see FORMATS.md)
@@ -114,6 +116,8 @@ keep the bundle fresh after a revocation, and what a bundle cannot do.
 
 ## Installing skills
 
+### Signed by their publisher
+
 `heim add <publisher>/<skill>...` installs skills their publisher signed with OpenSSF Model
 Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
 
@@ -146,6 +150,31 @@ Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
 - Each change seals the trust store. Export your CI bundle again, and raise the anchor if you
   use one.
 - `uninstall` leaves these skills in place. Run `heim remove` first if you want them gone.
+
+### Signed by you
+
+`heim add <address> [<skill>...]` installs skills that nobody signed. It works in every build and
+needs `git`. The address is a repository (`https://`, `ssh://`, `file://`), or a folder or
+`SKILL.md` copied from the browser on GitHub. A skill is named by its folder, or by the last part
+of it; leave the name out when there is only one. `heim search <address>` lists them.
+
+1. Downloads into a temporary folder, with the same rules as above.
+2. Shows the source and commit, every file that can run, what the keyword scan flagged, and a
+   link to those exact files. **Read them:** there is no publisher signature to check.
+3. After your confirmation and passphrase, puts the skill in place with a `SKILL.md.sig` made
+   with your key. It covers **every file** and is bound to that folder.
+
+- `heim verify` answers for any file of the skill. Change one and all of them are `TAMPERED`. A
+  file added later is `UNSIGNED`, and `heim list` reports the folder as `TAMPERED`.
+- `default_expiry_days` applies, as in `heim sign`. After it ends, `heim update` offers to sign again.
+- `update` shows what changed and asks again. Your signature on the version it replaces stays
+  valid if someone puts back all of its files: `heim list` reports `SCOPE_MISMATCH`, but
+  `heim verify` accepts it. Run `heim revoke` on a `SKILL.md` you no longer want before updating;
+  if only other files changed, revoking also blocks the new version.
+- `remove` asks for confirmation but not for the passphrase: the signature goes with the folder.
+- At most 512 other files of up to 8 MiB each, with names made of letters, digits and `._/+@-`.
+  A skill that does not fit is refused, never signed in part.
+- If the skill has a publisher signature `heim` can check, it warns and names the command to use.
 
 ## Other signature formats
 
@@ -235,6 +264,34 @@ does that for you in one command, with the agent started so that it cannot act:
 `claude` gets **no tools at all** (`--tools ""`) and only the framed review text on stdin;
 `codex` cannot be started without tools, so it gets `--sandbox read-only` and a prompt
 that tells it not to read files, which is weaker. No model is embedded in Heimdall.
+
+### What your agents already load (`--global`)
+
+`heim scan --global` applies the same rules to the places agents load Markdown from by
+themselves, if they exist:
+
+| Agent | Besides its global instructions and skills |
+| --- | --- |
+| Claude Code | `rules`, `commands`, `agents`, `plugins`, `agent-memory` and `projects/*/memory` in its folder |
+| Codex | `AGENTS.override.md`, `prompts`, `plugins/cache` in its folder; `~/.agents/skills` |
+| OpenCode | `commands`, `agents` in its folder; `~/.agents/skills` |
+| Gemini CLI | `agents`, `extensions` in its folder; `~/.agents/skills` |
+| Qwen Code | `commands`, `agents`, `extensions` in its folder; `~/.agents/skills` |
+| Amp | `~/.config/AGENTS.md` |
+
+Agents registered with `install --file` are included. `--root <dir>` (repeatable) adds the
+instruction files of the projects below a folder, and the Markdown in their agent folders
+(`.claude`, `.cursor`, `.github` and so on).
+
+- Listed for each place, worst first: a signature that does not hold; `high-risk` text; and, in
+  the places that are yours, `review` text and instructions nobody signed. Files you already
+  trust are only counted. `--all` lists everything, `--json` has every file and `to_look_at`.
+- Exit code: 0 nothing to look at, 20 something, 21 a broken signature or `high-risk` text.
+- Links are followed where agents follow them: a linked file, and folders linked directly in one
+  of these places. A folder that agents share is scanned once.
+- Up to 5,000 files per place; it says so when it stops there.
+- **Not looked at:** hooks, MCP servers, settings, TOML commands and code inside plugins. Those
+  can also make an agent act. Neither are files a `CLAUDE.md` imports from elsewhere.
 
 ## Configuration
 

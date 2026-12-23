@@ -8,12 +8,14 @@ pub mod crypto;
 pub mod error;
 pub mod external;
 pub mod fetch;
+pub mod global;
 pub mod install;
 pub mod keyfile;
 pub mod launcher;
 pub mod manifest;
 #[cfg(feature = "oms")]
 pub mod oms;
+pub mod own;
 pub mod platform;
 pub mod policy;
 pub mod publisher;
