@@ -48,6 +48,10 @@ pub struct Installed {
     /// Digests of versions this one replaced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous: Vec<String>,
+    /// The operator's signatures in `dirs`, to revoke them when the version
+    /// goes, even if a folder was lost by then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signatures: Vec<String>,
 }
 
 impl Installed {
@@ -97,6 +101,11 @@ impl Lock {
             let ends = |d: &PathBuf| d.is_absolute() && d.file_name() == Some(s.name.as_ref());
             if !plain || !s.dirs.iter().all(ends) {
                 return Err(bad("an entry has an invalid name or folder".into()));
+            }
+            let hex = |c: char| matches!(c, '0'..='9' | 'a'..='f');
+            let digest = |id: &String| id.len() == 64 && id.chars().all(hex);
+            if !s.signatures.iter().all(digest) {
+                return Err(bad("an entry has an invalid signature id".into()));
             }
         }
         Ok(lock)
@@ -489,8 +498,8 @@ pub fn apply(
             Some(old) => judge.ensure_untouched(old)?,
             None => ensure_free(&before, &c.entry)?,
         }
-        after.skills.retain(|s| s.id() != c.entry.id());
-        after.skills.push(c.entry.clone());
+        let mut entry = c.entry.clone();
+        entry.signatures.clear();
         for dir in &c.entry.dirs {
             let copy = Prepared {
                 tmp: beside(dir, "new")?,
@@ -498,16 +507,21 @@ pub fn apply(
             };
             fetch::write_folder(&copy.tmp, &c.files)?;
             if let Vouch::Operator { expires_at } = vouch {
-                let text = Content::of(&c.files)?.sign(key, dir, now, expires_at)?;
-                write_atomic(&copy.tmp.join(own::SIGNATURE), text.as_bytes(), 0o644)?;
+                let sig = Content::of(&c.files)?.sign(key, dir, now, expires_at)?;
+                let path = copy.tmp.join(own::SIGNATURE);
+                write_atomic(&path, sig.to_text().as_bytes(), 0o644)?;
+                entry.signatures.push(sig.id());
             }
             prepared.push(copy);
         }
+        after.skills.retain(|s| s.id() != entry.id());
+        after.skills.push(entry);
     }
     after.skills.sort_by_key(Installed::id);
     if let Vouch::Publisher(publisher) = vouch {
         seal_pins(store, key, publisher, &before, &after)?;
     }
+    retire(store, key, &before, &after, now)?;
     after.save(&store.paths)?;
     for copy in &prepared {
         let old = beside(&copy.dir, "old")?;
@@ -560,10 +574,35 @@ pub fn ensure_free(lock: &Lock, entry: &Installed) -> Result<()> {
     Ok(())
 }
 
+/// Revokes the operator's signatures that `after` no longer has. Otherwise
+/// whoever kept a copy of an old version could put it back, signature and all.
+fn retire(
+    store: &TrustStore,
+    key: &SigningKey,
+    before: &Lock,
+    after: &Lock,
+    now: u64,
+) -> Result<()> {
+    let mut gone = Vec::new();
+    for old in before.skills.iter().filter(|s| !after.skills.contains(s)) {
+        if old.publisher.is_some() {
+            continue;
+        }
+        let on_disk = old.dirs.iter().filter_map(|d| own::signature_id(d));
+        let ids: BTreeSet<String> = old.signatures.iter().cloned().chain(on_disk).collect();
+        let kept = |id: &String| after.skills.iter().any(|s| s.signatures.contains(id));
+        let what = format!("signature of an earlier {}", old.name);
+        gone.extend(
+            ids.into_iter()
+                .filter(|id| !kept(id))
+                .map(|id| (id, what.clone())),
+        );
+    }
+    store.revoke_all(key, &gone, now).map(drop)
+}
+
 /// Deletes the folders of an installed skill and stops trusting its version.
-/// The key is needed for one that a publisher signed; the operator's own
-/// signature goes with the folder.
-pub fn remove(store: &TrustStore, key: Option<&SigningKey>, id: &str, now: u64) -> Result<()> {
+pub fn remove(store: &TrustStore, key: &SigningKey, id: &str, now: u64) -> Result<()> {
     let judge = Judge::new(store, now)?;
     let before = Lock::load(&store.paths)?;
     let entry = before.find(id)?.clone();
@@ -572,9 +611,9 @@ pub fn remove(store: &TrustStore, key: Option<&SigningKey>, id: &str, now: u64) 
     after.skills.retain(|s| *s != entry);
     let mut publishers = judge.external.publishers.iter();
     if let Some(p) = publishers.find(|p| Some(&p.name) == entry.publisher.as_ref()) {
-        let key = key.ok_or_else(|| Error::Refused("this needs your key".into()))?;
         seal_pins(store, key, p, &before, &after)?;
     }
+    retire(store, key, &before, &after, now)?;
     for dir in &entry.dirs {
         match std::fs::remove_dir_all(dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::io(dir, e)),

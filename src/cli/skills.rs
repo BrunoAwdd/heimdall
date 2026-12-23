@@ -428,6 +428,7 @@ pub(super) fn add(
             installed_at: 0,
             dirs: parents.iter().map(|p| p.join(skill)).collect(),
             previous: Vec::new(),
+            signatures: Vec::new(),
         })
         .collect();
     for e in &entries {
@@ -538,6 +539,7 @@ fn add_own(
             digest: String::new(),
             installed_at: 0,
             previous: Vec::new(),
+            signatures: Vec::new(),
         };
         install::ensure_free(&lock, &entry)?;
         let mut item = check(&repository, entry, None, &external)?;
@@ -652,9 +654,7 @@ fn finish(
     let key = unlock(store)?;
     let candidates: Vec<Candidate> = items.into_iter().map(|i| i.candidate).collect();
     install::apply(store, &key, vouch, &candidates, now()?)?;
-    if matches!(vouch, Vouch::Publisher(_)) {
-        anchor_reminder(store);
-    }
+    anchor_reminder(store);
     let mut rows = Vec::new();
     for c in &candidates {
         let e = &c.entry;
@@ -707,11 +707,11 @@ fn describe(item: &Item) -> String {
     }
     out.push_str(&match (a.high_risk.len(), a.review) {
         (0, 0) => {
-            "  scan    : nothing flagged (keywords only: this is not a clean bill)\n".to_owned()
+            "  scan    : nothing flagged (fixed rules only: this is not a clean bill)\n".to_owned()
         }
-        (h, r) => format!(
-            "  scan    : {h} high-risk and {r} to review (keywords only, false alarms are common)\n"
-        ),
+        (h, r) => {
+            format!("  scan    : {h} high-risk and {r} to review (fixed rules, not a verdict)\n")
+        }
     });
     out.push_str(&files_line("flagged", &a.findings));
     if own {
@@ -954,14 +954,9 @@ pub(super) fn remove(store: &TrustStore, id: &str, json: bool) -> Result<u8> {
     if !confirm(summary.trim_end())? {
         return Err(Error::Refused("nothing was removed".into()));
     }
-    let key = match entry.publisher {
-        Some(_) => Some(unlock(store)?),
-        None => None,
-    };
-    install::remove(store, key.as_ref(), &entry.id(), now()?)?;
-    if key.is_some() {
-        anchor_reminder(store);
-    }
+    let key = unlock(store)?;
+    install::remove(store, &key, &entry.id(), now()?)?;
+    anchor_reminder(store);
     log_event(
         store,
         "skill-remove",

@@ -1,3 +1,4 @@
+pub mod active;
 pub mod adapters;
 pub mod anchor;
 pub mod audit;
@@ -21,6 +22,7 @@ pub mod policy;
 pub mod publisher;
 pub mod references;
 pub mod review;
+pub mod rules;
 pub mod scan;
 pub mod signature;
 #[cfg(feature = "sigstore")]

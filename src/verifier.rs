@@ -227,7 +227,9 @@ impl Verifier {
             signature_valid,
             digest_matches: sig.digest == digest && covers_problem.is_none(),
             key_revoked: self.revocations.key_revoked(&sig.key_id),
-            document_revoked: self.revocations.digest_revoked(&digest),
+            // What was authorized, or this one authorization of it.
+            document_revoked: self.revocations.digest_revoked(&digest)
+                || self.revocations.digest_revoked(&sig.id()),
             expired: sig.expires_at.is_some_and(|expires| self.now >= expires),
             scope_permits: sig.scope.permits(doc),
         };

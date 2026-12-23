@@ -141,7 +141,7 @@ passphrase, and only the exact version you confirmed becomes `TRUSTED`.
 
 - **Signed by its publisher** (`<publisher>/<skill>`): `heim` knows a short [list](catalog/) of
   publishers, NVIDIA so far. Being on it grants nothing: you see the key and decide.
-- **Signed by nobody** (an address): `heim` shows what can run and what the keyword scan flagged,
+- **Signed by nobody** (an address): `heim` shows what can run and what the scan flagged,
   with a link to the exact files. If you accept, you sign them with your own key. That records
   *your* decision. It does not tell you who wrote the skill, or that it is safe.
 
@@ -157,13 +157,14 @@ Details are in the [reference](docs/REFERENCE.md#installing-skills).
 ## See what your agents already load
 
 ```sh
-heim scan --global                    # instructions, skills, commands, plugins, agent memory
-heim scan --global --root ~/projects  # and the instruction files of the projects there
+heim scan --global                    # instructions, skills, plugins, hooks, MCP servers, memory
+heim scan --global --root ~/projects  # and what the projects there would load
 ```
 
 For each place it says how many files are trusted, and lists the ones to look at: broken
-signatures first, then suspicious text, then your own instructions that nobody signed. It only
-reads. It covers Markdown, not hooks, MCP servers or code inside plugins.
+signatures first, then what is suspicious, then your own instructions that nobody signed. Hooks and
+MCP servers are listed one by one, with what they run or connect to and without any tokens. It only
+reads, and it is a pre-screen: quiet does not mean safe, least of all for code inside plugins.
 
 ## Supported agents
 

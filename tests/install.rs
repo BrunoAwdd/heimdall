@@ -165,6 +165,7 @@ mod oms {
             installed_at: 0,
             dirs: parents(env).iter().map(|p| p.join(skill)).collect(),
             previous: Vec::new(),
+            signatures: Vec::new(),
         };
         let external = env.store.load_external().unwrap();
         let repository = Repository::open(&up.url(), None)?;
@@ -328,7 +329,7 @@ mod oms {
         up.publish(2);
         refused(update(&env, &up), "will not touch it");
         refused(
-            install::remove(&env.store, Some(&env.key()), "acme/demo-skill", T0),
+            install::remove(&env.store, &env.key(), "acme/demo-skill", T0),
             "will not touch",
         );
         assert!(dir.join("mine.md").exists());
@@ -341,7 +342,7 @@ mod oms {
         forged["skill"][0]["dirs"] = toml::Value::Array(vec![victim.to_str().unwrap().into()]);
         fs::write(&file, toml::to_string(&forged).unwrap()).unwrap();
         refused(
-            install::remove(&env.store, Some(&env.key()), "acme/demo-skill", T0),
+            install::remove(&env.store, &env.key(), "acme/demo-skill", T0),
             "will not touch",
         );
         assert!(victim.join("thesis.md").exists());
@@ -360,7 +361,7 @@ mod oms {
         let env = Env::new();
         let up = Upstream::new(&env);
         add(&env, &up);
-        install::remove(&env.store, Some(&env.key()), "demo-skill", T0).unwrap();
+        install::remove(&env.store, &env.key(), "demo-skill", T0).unwrap();
         assert!(installed(&env).iter().all(|d| !d.exists()));
         assert!(lock(&env).skills.is_empty());
         assert!(env.store.load_external().unwrap().publishers.is_empty());
@@ -373,7 +374,7 @@ mod oms {
         assert_eq!(scopes(&env).len(), 2);
         // Folders already gone are no obstacle.
         fs::remove_dir_all(&installed(&env)[0]).unwrap();
-        install::remove(&env.store, Some(&env.key()), "acme/demo-skill", T0).unwrap();
+        install::remove(&env.store, &env.key(), "acme/demo-skill", T0).unwrap();
         assert_eq!(scopes(&env), mine.scope);
     }
 
@@ -507,7 +508,7 @@ mod oms {
         let env = Env::new();
         let up = Upstream::new(&env);
         add(&env, &up);
-        install::remove(&env.store, Some(&env.key()), "demo-skill", T0).unwrap();
+        install::remove(&env.store, &env.key(), "demo-skill", T0).unwrap();
         let mine = up.entry().publisher().unwrap();
         env.store.add_publisher(&env.key(), &mine).unwrap();
         up.write_catalog("key-p384");

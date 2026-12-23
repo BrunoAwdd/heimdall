@@ -92,15 +92,15 @@ impl Content {
         crypto::sha256_hex(text.as_bytes())
     }
 
-    /// The text of `SKILL.md.sig` for a copy that will live in `dir`, whose
-    /// parent must exist.
+    /// `SKILL.md.sig` for a copy that will live in `dir`, whose parent must
+    /// exist.
     pub fn sign(
         &self,
         key: &SigningKey,
         dir: &Path,
         now: u64,
         expires_at: Option<u64>,
-    ) -> Result<String> {
+    ) -> Result<SigFile> {
         let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
             return Err(Error::Refused(format!("{} is not a folder", dir.display())));
         };
@@ -120,7 +120,7 @@ impl Content {
             expires_at,
             covers: self.covers.clone(),
         };
-        Ok(plan.sign(key).to_text())
+        Ok(plan.sign(key))
     }
 }
 
@@ -131,6 +131,11 @@ fn signature_in(dir: &Path) -> Option<SigFile> {
         .and_then(|f| f.take(MAX_SIG_BYTES as u64 + 1).read_to_string(&mut text))
         .ok()?;
     SigFile::parse(&text).ok()
+}
+
+/// Identifies the signature in `dir`, to revoke that one alone.
+pub fn signature_id(dir: &Path) -> Option<String> {
+    signature_in(dir).map(|s| s.id())
 }
 
 /// The version the signature in `dir` names. Only meaningful once

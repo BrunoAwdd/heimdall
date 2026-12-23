@@ -2,16 +2,19 @@
 //! themselves, wherever they are opened, plus those of the projects the user
 //! names. The files are only read, with the rules of [`crate::scan`].
 //!
-//! The list of places is data, like the table of agents. It holds Markdown
-//! only: hooks, MCP servers, settings and code inside plugins also decide what
-//! an agent does, and are not looked at here.
+//! Besides instructions, agents obey configuration: hooks and MCP servers are
+//! programs that start without being asked for. Those are listed one by one
+//! ([`crate::active`]), and the code of plugins and skills is read with the few
+//! rules that make sense there. The list of places is data, like the table of
+//! agents.
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::active;
 use crate::adapters::{self, Source};
-use crate::scan::{self, FileScan, ScanReport, Skipped, Triage, TrustOf};
+use crate::scan::{self, FileScan, Kind, ScanReport, Skipped, Triage, TrustOf};
 use crate::trust_store::Paths;
 use crate::verifier::TrustState;
 
@@ -37,7 +40,10 @@ pub struct Place {
     pub path: PathBuf,
 }
 
-/// Folders below an agent's configuration folder.
+/// What a place is called when it is one settings file.
+const SETTINGS: &str = "settings";
+
+/// Files and folders below an agent's configuration folder.
 type Folders = &'static [(&'static str, &'static str, Origin)];
 
 /// From the vendors' documentation or source code (December 2026).
@@ -45,6 +51,12 @@ fn folders_of(agent: &str) -> Folders {
     use Origin::*;
     match agent {
         "claude" => &[
+            (SETTINGS, "settings.json", Yours),
+            (SETTINGS, "settings.local.json", Yours),
+            // Inside this folder only when the user moved it.
+            (SETTINGS, ".claude.json", Memory),
+            ("hooks", "hooks", Yours),
+            ("output styles", "output-styles", Yours),
             ("rules", "rules", Yours),
             ("commands", "commands", Yours),
             ("subagents", "agents", Yours),
@@ -52,24 +64,35 @@ fn folders_of(agent: &str) -> Folders {
             ("memory", "agent-memory", Memory),
         ],
         "codex" => &[
+            (SETTINGS, "config.toml", Yours),
+            (SETTINGS, "hooks.json", Yours),
             ("instructions", "AGENTS.override.md", Yours),
             // Older versions; replaced by skills.
             ("commands", "prompts", Yours),
             ("plugins", "plugins/cache", ThirdParty),
         ],
         "opencode" => &[
+            (SETTINGS, "opencode.json", Yours),
+            (SETTINGS, "opencode.jsonc", Yours),
+            (SETTINGS, "config.json", Yours),
+            ("plugins", "plugins", Yours),
+            ("plugins", "plugin", Yours),
             ("commands", "commands", Yours),
             ("subagents", "agents", Yours),
         ],
         "gemini" => &[
-            ("subagents", "agents", Yours),
-            ("extensions", "extensions", ThirdParty),
-        ],
-        "qwen" => &[
+            (SETTINGS, "settings.json", Yours),
             ("commands", "commands", Yours),
             ("subagents", "agents", Yours),
             ("extensions", "extensions", ThirdParty),
         ],
+        "qwen" => &[
+            (SETTINGS, "settings.json", Yours),
+            ("commands", "commands", Yours),
+            ("subagents", "agents", Yours),
+            ("extensions", "extensions", ThirdParty),
+        ],
+        "amp" => &[(SETTINGS, "settings.json", Yours)],
         _ => &[],
     }
 }
@@ -139,10 +162,21 @@ pub fn places(paths: &Paths, projects: &[PathBuf]) -> Vec<Place> {
             add(name, what, *origin, config.join(folder));
         }
         if a.name == "claude" {
+            // Claude Code's own record; servers added for one user are in it.
+            let state = paths.home.join(".claude.json");
+            add(name, SETTINGS, Origin::Memory, state);
             for project in children(&config.join("projects")) {
                 add(name, "memory", Origin::Memory, project.join("memory"));
             }
         }
+    }
+    // Not agents that heim installs its policy for.
+    for (agent, file) in [
+        ("cursor", ".cursor/mcp.json"),
+        ("cursor", ".cursor/hooks.json"),
+        ("windsurf", ".codeium/windsurf/mcp_config.json"),
+    ] {
+        add(Some(agent), SETTINGS, Origin::Yours, paths.home.join(file));
     }
     for root in projects {
         add(None, "project", Origin::Project, root.clone());
@@ -178,8 +212,21 @@ impl PlaceScan {
         if broken(f) || f.triage == Triage::HighRisk {
             return true;
         }
-        self.place.origin == Origin::Yours
-            && (f.triage == Triage::Review || (state.is_some() && self.is_entry(f)))
+        let chosen = matches!(self.place.origin, Origin::Yours | Origin::Project);
+        match f.kind {
+            Kind::Code => false,
+            Kind::Config => chosen && self.place.what != "skills" && f.triage == Triage::Review,
+            Kind::Text => {
+                self.place.origin == Origin::Yours
+                    && (f.triage == Triage::Review || (state.is_some() && self.is_entry(f)))
+            }
+        }
+    }
+
+    /// Worth a line even when nothing is wrong with it: what an agent wrote
+    /// down for itself to start or connect to.
+    pub fn worth_showing(&self, f: &FileScan) -> bool {
+        self.needs_a_look(f) || (self.place.origin == Origin::Memory && !f.active.is_empty())
     }
 
     /// Read by the agent as it is, not only when another file points to it.
@@ -254,19 +301,75 @@ impl GlobalReport {
     }
 }
 
+/// How to read `path`, found in `place`; none for what agents ignore.
+fn kind_of(place: &Place, path: &Path) -> Option<Kind> {
+    let inside = path.strip_prefix(&place.path).unwrap_or(path);
+    let below = |name: &str| inside.iter().any(|part| part == name);
+    if place.origin == Origin::Project {
+        let by_itself = inside.file_name().is_some_and(|n| {
+            [".mcp.json", "opencode.json", "opencode.jsonc"]
+                .iter()
+                .any(|k| n == *k)
+        });
+        if by_itself {
+            return Some(Kind::Config);
+        }
+        if scan::is_instruction(path) {
+            return Some(Kind::Text);
+        }
+        if !PROJECT_FOLDERS.iter().any(|f| below(f)) {
+            return None;
+        }
+    }
+    let toml = path.extension().is_some_and(|e| e == "toml");
+    let command = toml && (place.what == "commands" || below("commands"));
+    if scan::is_markdown_candidate(path) || command {
+        return Some(Kind::Text);
+    }
+    if place.origin == Origin::Memory {
+        return None;
+    }
+    if active::is_config(path) {
+        return Some(Kind::Config);
+    }
+    scan::is_code(path).then_some(Kind::Code)
+}
+
+/// Code is read last, so that thousands of files of it cannot use up the limit
+/// before the instructions.
+fn scan_folder(place: &Place, root: &Path, trust: Option<&TrustOf<'_>>) -> ScanReport {
+    let only =
+        |code: bool| move |p: &Path| kind_of(place, p).filter(|k| (*k == Kind::Code) == code);
+    let mut all = ScanReport::walk(root, trust, &only(false));
+    let code = ScanReport::walk(root, trust, &only(true));
+    all.files.extend(code.files);
+    all.truncated |= code.truncated;
+    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    for s in code.skipped {
+        // A link to something in the same place: that is read anyway.
+        let path = Path::new(&s.path);
+        let again = path.symlink_metadata().is_ok_and(|m| m.is_symlink())
+            && path.canonicalize().is_ok_and(|p| p.starts_with(&real_root));
+        if !again && all.skipped.iter().all(|o| o.path != s.path) {
+            all.skipped.push(s);
+        }
+    }
+    all
+}
+
 fn scan_place(place: &Place, trust: Option<&TrustOf<'_>>) -> ScanReport {
     let root = &place.path;
     if root.is_file() {
-        return ScanReport::of(root, vec![root.clone()], trust);
+        let kind = match place.what {
+            SETTINGS => Kind::Config,
+            _ => Kind::Text,
+        };
+        return ScanReport::of(root, vec![(root.clone(), kind)], trust);
     }
+    let mut all = scan_folder(place, root, trust);
     if place.origin == Origin::Project {
-        return ScanReport::walk(root, trust, &|p| {
-            let inside = p.strip_prefix(root).unwrap_or(p);
-            let known = |part: &std::ffi::OsStr| PROJECT_FOLDERS.iter().any(|f| part == *f);
-            scan::is_instruction(p) || scan::is_markdown_candidate(p) && inside.iter().any(known)
-        });
+        return all;
     }
-    let mut all = ScanReport::walk(root, trust, &scan::is_markdown_candidate);
     // Agents follow links, and people keep skills and commands elsewhere and
     // link to them. One level: a link inside a linked folder is only listed.
     for path in children(root) {
@@ -275,9 +378,9 @@ fn scan_place(place: &Place, trust: Option<&TrustOf<'_>>) -> ScanReport {
             continue;
         }
         let linked = if path.is_dir() {
-            ScanReport::walk(&path, trust, &scan::is_markdown_candidate)
-        } else if scan::is_markdown_candidate(&path) {
-            ScanReport::of(root, vec![path.clone()], trust)
+            scan_folder(place, &path, trust)
+        } else if let Some(kind) = kind_of(place, &path) {
+            ScanReport::of(root, vec![(path.clone(), kind)], trust)
         } else {
             continue;
         };

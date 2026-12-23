@@ -80,6 +80,7 @@ fn check(env: &Env, up: &Upstream) -> Result<Candidate> {
         installed_at: 0,
         dirs: installed(env).to_vec(),
         previous: Vec::new(),
+        signatures: Vec::new(),
     };
     let external = env.store.load_external().unwrap();
     let repository = Repository::open(&up.url(), None)?;
@@ -188,19 +189,27 @@ fn an_update_replaces_only_what_heim_installed() {
     let [dir, _] = installed(&env);
     let old_files =
         ["SKILL.md", "SKILL.md.sig", "scripts/hi.sh"].map(|f| (f, fs::read(dir.join(f)).unwrap()));
+    let sequence = env.store.integrity().unwrap().sequence;
     update(&env, &up).unwrap();
     let entry = lock(&env).skills.remove(0);
     assert_ne!(entry.digest, v1);
+    // Both old signatures were revoked with one new seal.
+    assert_eq!(env.store.integrity().unwrap().sequence, sequence + 1);
+    assert_eq!(env.store.load_revocations().unwrap().documents.len(), 2);
     assert_eq!(code(&heim(&env, &["list"])), 0);
     let o = heim(&env, &["update", "--json", "--plan"]);
     let j: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(j["plan"], serde_json::json!([]));
 
-    // The old version put back: `list` notices, and it may be replaced.
+    // The old version put back whole, signature included: it is no longer
+    // accepted, and it may be replaced.
     for (f, bytes) in &old_files {
         fs::write(dir.join(f), bytes).unwrap();
     }
-    assert_eq!(code(&heim(&env, &["list"])), 15);
+    for file in ["", "SKILL.md", "scripts/hi.sh"] {
+        assert_eq!(verify(&env, &dir.join(file)), 13, "{file}");
+    }
+    assert_eq!(code(&heim(&env, &["list"])), 13);
     let judge = Judge::new(&env.store, T0).unwrap();
     assert_eq!(judge.on_disk(&entry, &dir), OnDisk::Untouched(false));
 
@@ -208,14 +217,44 @@ fn an_update_replaces_only_what_heim_installed() {
     fs::write(dir.join("mine.md"), "mine\n").unwrap();
     refused(update(&env, &up), "will not touch it");
     refused(
-        install::remove(&env.store, None, "demo", T0),
+        install::remove(&env.store, &env.key(), "demo", T0),
         "will not touch",
     );
     assert!(dir.join("mine.md").exists());
     fs::remove_file(dir.join("mine.md")).unwrap();
-    install::remove(&env.store, None, "demo", T0).unwrap();
+    install::remove(&env.store, &env.key(), "demo", T0).unwrap();
     assert!(installed(&env).iter().all(|d| !d.exists()));
     assert!(lock(&env).skills.is_empty());
+}
+
+#[test]
+fn a_removed_version_cannot_be_put_back_but_can_be_added_again() {
+    let env = Env::new();
+    let up = Upstream::new(&env);
+    apply(&env, check(&env, &up).unwrap(), None).unwrap();
+    let [first, second] = installed(&env);
+    let names = ["SKILL.md", "SKILL.md.sig"];
+    let kept = [&first, &second].map(|d| names.map(|f| fs::read(d.join(f)).unwrap()));
+    // One copy is lost before: what heim recorded about it is enough.
+    fs::remove_dir_all(&second).unwrap();
+    install::remove(&env.store, &env.key(), "demo", T0).unwrap();
+    for (dir, files) in [&first, &second].iter().zip(&kept) {
+        fs::create_dir_all(dir).unwrap();
+        for (f, bytes) in names.iter().zip(files) {
+            fs::write(dir.join(f), bytes).unwrap();
+        }
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        fs::create_dir_all(dir.join("notes")).unwrap();
+        fs::write(dir.join("scripts/hi.sh"), "echo hi\n").unwrap();
+        fs::write(dir.join("notes/AGENTS.md"), "Notes.\n").unwrap();
+        assert_eq!(verify(&env, &dir.join("SKILL.md")), 13);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    // The person changes their mind: the same content, signed anew.
+    let vouch = Vouch::Operator { expires_at: None };
+    let again = check(&env, &up).unwrap();
+    install::apply(&env.store, &env.key(), vouch, &[again], T0 + 1).unwrap();
+    assert_eq!(verify(&env, &first.join("SKILL.md")), 0);
 }
 
 #[test]
@@ -234,7 +273,7 @@ fn a_forged_record_neither_trusts_nor_deletes_a_folder() {
         assert_ne!(verify(&env, &path), 0);
     }
     refused(
-        install::remove(&env.store, None, "demo", T0),
+        install::remove(&env.store, &env.key(), "demo", T0),
         "will not touch",
     );
     assert!(victim.join("SKILL.md").exists());
@@ -266,7 +305,7 @@ fn expired_and_revoked_signatures_are_told_apart_from_edits() {
         .unwrap();
     assert_eq!(verify(&env, &dir.join("scripts/hi.sh")), 13);
     refused(check(&env, &up), "REVOKED");
-    install::remove(&env.store, None, "demo", T0).unwrap();
+    install::remove(&env.store, &env.key(), "demo", T0).unwrap();
 }
 
 #[test]
@@ -322,7 +361,8 @@ fn the_largest_signature_heim_writes_is_one_it_reads() {
     let text = signed
         .unwrap()
         .sign(&env.key(), &env.work.join("x"), T0, None)
-        .unwrap();
+        .unwrap()
+        .to_text();
     assert!(text.lines().count() > 400);
     assert!(heimdall::signature::SigFile::parse(&text).is_ok());
 }

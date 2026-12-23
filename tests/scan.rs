@@ -183,3 +183,35 @@ fn cli_scan_works_without_a_trust_store_and_reports_through_the_exit_code() {
     // The scan never writes signatures or anything else.
     assert!(!env.work.join("README.md.sig").exists());
 }
+
+/// Both sets are in `tests/fixtures/rules`; see the README there.
+#[test]
+fn hostile_samples_are_high_risk_and_ordinary_ones_are_quiet() {
+    let env = Env::new();
+    let samples = |file: &str| -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rules");
+        let text = fs::read_to_string(path.join(file)).unwrap();
+        let text = text.replace("\r\n", "\n");
+        let mut parts = text.split("\\u{");
+        let mut plain = parts.next().unwrap().to_owned();
+        for part in parts {
+            let (hex, rest) = part.split_once('}').unwrap();
+            plain.push(char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap());
+            plain.push_str(rest);
+        }
+        plain.split("\n---\n").map(str::to_owned).collect()
+    };
+    for (file, expected) in [
+        ("hostile.txt", Triage::HighRisk),
+        ("ordinary.txt", Triage::Quiet),
+    ] {
+        let all = samples(file);
+        assert!(all.len() > 20);
+        for sample in all {
+            let doc = env.doc("sample.md", &sample);
+            let report = ScanReport::run(&env.work, None).unwrap();
+            assert_eq!(report.files[0].triage, expected, "{file}: {sample}");
+            fs::remove_file(doc).unwrap();
+        }
+    }
+}

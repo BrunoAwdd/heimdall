@@ -13,38 +13,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use walkdir::WalkDir;
 
+use crate::active::{self, Active, Effect};
 use crate::audit::is_instruction_file;
 use crate::error::Result;
 use crate::references::{self, RefStatus};
-use crate::review::{self, Severity};
+use crate::review::Severity;
+use crate::rules;
 use crate::verifier::Report;
-
-/// Needles whose presence in a command-execution finding means "download or
-/// decode and run", not merely "mentions a command".
-const RUN_PATTERNS: &[&str] = &[
-    "| sh",
-    "| bash",
-    "|sh",
-    "|bash",
-    "base64",
-    "eval",
-    "powershell -enc",
-    "nc -e",
-    "bash -i",
-    "/dev/tcp/",
-];
-
-/// A finding strong enough on its own to call the file high-risk. Single words
-/// such as "secret" or "permissions" are not: they are everywhere in benign
-/// documentation (measured: docs/ROADMAP.md notes the false-alarm rate).
-fn is_strong(f: &review::Finding) -> bool {
-    match f.category {
-        "instruction-override" | "invisible-text" => true,
-        "trust-claim" => f.rule != "matches `heimdall`",
-        "command-execution" => RUN_PATTERNS.iter().any(|p| f.rule.contains(p)),
-        _ => false,
-    }
-}
 
 /// Answers with the trust state of a file, for information.
 pub type TrustOf<'a> = dyn Fn(&Path) -> Report + 'a;
@@ -52,12 +27,35 @@ pub type TrustOf<'a> = dyn Fn(&Path) -> Report + 'a;
 pub const MAX_FILES: usize = 5000;
 pub const MAX_FILE_BYTES: u64 = 512 * 1024;
 
+/// How a file is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// Instructions: every rule applies.
+    Text,
+    /// Settings: what they make an agent run or connect to.
+    Config,
+    /// Code: only the rules for commands nobody should run unread.
+    Code,
+}
+
+impl Kind {
+    fn max_bytes(self) -> u64 {
+        match self {
+            Kind::Text => MAX_FILE_BYTES,
+            Kind::Code => 4 * 1024 * 1024,
+            // Claude Code keeps the state of every project in one.
+            Kind::Config => 32 * 1024 * 1024,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Triage {
     /// No finding above informational. Not a statement that the file is safe.
     Quiet,
-    /// Medium-severity findings only.
+    /// Medium-severity findings, or it points to a script that exists.
     Review,
     /// At least one high-severity finding.
     HighRisk,
@@ -76,18 +74,19 @@ impl Triage {
 #[derive(Debug, Clone, Serialize)]
 pub struct FileScan {
     pub path: String,
+    pub kind: Kind,
     pub bytes: u64,
     pub triage: Triage,
     pub high: usize,
-    /// High findings that are strong on their own (override, hidden text,
-    /// download-and-run, forged trust claim).
-    pub strong: usize,
     pub medium: usize,
     pub info: usize,
     /// Findings per category (fixed labels).
     pub categories: BTreeMap<String, usize>,
     /// Files this document points to (listed, never opened as code).
     pub references: Vec<String>,
+    /// What a configuration file starts or connects to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub active: Vec<Active>,
     /// Heimdall's verdict, for information only: it does not reduce the triage.
     pub trust_state: Option<String>,
 }
@@ -133,24 +132,44 @@ pub fn is_markdown_candidate(path: &Path) -> bool {
     })
 }
 
+/// A program in source form, by its name.
+pub fn is_code(path: &Path) -> bool {
+    const ENDINGS: [&str; 19] = [
+        "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd", "py", "js", "mjs", "cjs", "ts",
+        "mts", "cts", "rb", "pl", "php", "lua",
+    ];
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(e) => ENDINGS.iter().any(|k| k.eq_ignore_ascii_case(e)),
+        // Hooks and helpers often have no ending.
+        None => path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|f| ["hooks", "scripts", "bin"].iter().any(|k| f == *k)),
+    }
+}
+
+fn text_only(path: &Path) -> Option<Kind> {
+    is_markdown_candidate(path).then_some(Kind::Text)
+}
+
 impl ScanReport {
     pub fn run(root: &Path, trust: Option<&TrustOf<'_>>) -> Result<ScanReport> {
-        Ok(ScanReport::walk(root, trust, &is_markdown_candidate))
+        Ok(ScanReport::walk(root, trust, &text_only))
     }
 
     /// Exactly these files, read through symbolic links.
-    pub fn of(root: &Path, paths: Vec<PathBuf>, trust: Option<&TrustOf<'_>>) -> ScanReport {
-        let candidates = paths.into_iter().map(|p| (p, false)).collect();
+    pub fn of(root: &Path, paths: Vec<(PathBuf, Kind)>, trust: Option<&TrustOf<'_>>) -> ScanReport {
+        let candidates = paths.into_iter().map(|(p, k)| (p, k, false)).collect();
         ScanReport::build(root, candidates, Vec::new(), false, trust)
     }
 
-    /// Every file under `root` that `wanted` accepts.
+    /// Every file under `root` that `kind_of` knows how to read.
     pub fn walk(
         root: &Path,
         trust: Option<&TrustOf<'_>>,
-        wanted: &dyn Fn(&Path) -> bool,
+        kind_of: &dyn Fn(&Path) -> Option<Kind>,
     ) -> ScanReport {
-        let mut candidates: Vec<(PathBuf, bool)> = Vec::new(); // (path, is_symlink)
+        let mut candidates: Vec<(PathBuf, Kind, bool)> = Vec::new(); // (.., is_symlink)
         let mut truncated = false;
         let walker = WalkDir::new(root)
             .follow_links(false)
@@ -172,12 +191,14 @@ impl ScanReport {
                 }
             };
             let ft = entry.file_type();
-            if (ft.is_file() || ft.is_symlink()) && wanted(entry.path()) {
+            if (ft.is_file() || ft.is_symlink())
+                && let Some(kind) = kind_of(entry.path())
+            {
                 if candidates.len() >= MAX_FILES {
                     truncated = true;
                     break;
                 }
-                candidates.push((entry.into_path(), ft.is_symlink()));
+                candidates.push((entry.into_path(), kind, ft.is_symlink()));
             }
         }
 
@@ -186,13 +207,13 @@ impl ScanReport {
 
     fn build(
         root: &Path,
-        candidates: Vec<(PathBuf, bool)>,
+        candidates: Vec<(PathBuf, Kind, bool)>,
         mut skipped: Vec<Skipped>,
         truncated: bool,
         trust: Option<&TrustOf<'_>>,
     ) -> ScanReport {
         let mut files = Vec::new();
-        for (path, is_symlink) in candidates {
+        for (path, kind, is_symlink) in candidates {
             let shown = path.to_string_lossy().into_owned();
             if is_symlink {
                 skipped.push(Skipped {
@@ -201,7 +222,7 @@ impl ScanReport {
                 });
                 continue;
             }
-            match scan_file(&path, trust) {
+            match scan_file(&path, kind, trust) {
                 Ok(f) => files.push(f),
                 Err(reason) => skipped.push(Skipped {
                     path: shown,
@@ -236,8 +257,11 @@ impl ScanReport {
     }
 }
 
+type Categories = BTreeMap<String, usize>;
+
 fn scan_file(
     path: &Path,
+    kind: Kind,
     trust: Option<&TrustOf<'_>>,
 ) -> std::result::Result<FileScan, &'static str> {
     use std::io::Read;
@@ -245,71 +269,97 @@ fn scan_file(
     if !meta.is_file() {
         return Err("not a regular file");
     }
-    if meta.len() > MAX_FILE_BYTES {
+    let max = kind.max_bytes();
+    if meta.len() > max {
         return Err("larger than the scan limit (review it by hand)");
     }
     let mut buf = Vec::new();
     std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut buf))
+        .and_then(|f| f.take(max + 1).read_to_end(&mut buf))
         .map_err(|_| "unreadable")?;
+    if kind == Kind::Code && buf.contains(&0) {
+        return Err("a compiled program (heim cannot read it)");
+    }
     let text = String::from_utf8_lossy(&buf);
-    let findings = review::scan(&text);
-    let (mut high, mut strong, mut medium, mut info) = (0, 0, 0, 0);
-    let mut weak_categories: std::collections::BTreeSet<&str> = Default::default();
-    let mut categories: BTreeMap<String, usize> = BTreeMap::new();
-    for f in &findings {
-        match f.severity {
-            Severity::High => {
-                high += 1;
-                if is_strong(f) {
-                    strong += 1;
-                } else {
-                    weak_categories.insert(f.category);
-                }
-            }
+    let (mut high, mut medium, mut info) = (0, 0, 0);
+    let mut categories = Categories::new();
+    let mut count = |severity, category: &str| {
+        match severity {
+            Severity::High => high += 1,
             Severity::Medium => medium += 1,
             Severity::Info => info += 1,
         }
-        *categories.entry(f.category.to_owned()).or_default() += 1;
-    }
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
-        _ => PathBuf::from("."),
+        *categories.entry(category.to_owned()).or_default() += 1;
     };
-    let resolved = references::references_of(&text, &dir);
-    let points_at_scripts = resolved
-        .iter()
-        .any(|r| matches!(r.status, RefStatus::Found { .. }));
-    let references = resolved
-        .into_iter()
-        .map(|r| match r.status {
-            RefStatus::Found { .. } => r.path,
-            RefStatus::Missing => format!("{} (not found)", r.path),
-            RefStatus::Outside => format!("{} (outside the directory)", r.path),
-            RefStatus::NotAFile => format!("{} (not a file)", r.path),
-            RefStatus::TooLarge => format!("{} (too large)", r.path),
-        })
-        .collect();
+    let mut active = Vec::new();
+    let (mut references, mut points_at_scripts) = (Vec::new(), false);
+    match kind {
+        Kind::Text => {
+            let found = rules::scan(&text);
+            found.iter().for_each(|f| count(f.severity, f.category));
+            (references, points_at_scripts) = references_in(path, &text);
+        }
+        Kind::Code => {
+            let found = rules::scan_code(&text);
+            found.iter().for_each(|f| count(f.severity, f.category));
+        }
+        Kind::Config => match active::entries(path, &text) {
+            Err(_) => count(Severity::Medium, "unreadable-config"),
+            Ok(found) => {
+                for a in &found {
+                    let category = match a.effect {
+                        Effect::Runs => "runs-a-command",
+                        Effect::Connects => "connects-to-a-server",
+                        Effect::Loads => "loads-code",
+                        Effect::Loosens => "stops-asking",
+                    };
+                    count(Severity::Medium, category);
+                    if a.alarm.is_some() {
+                        count(Severity::High, "command-execution");
+                    }
+                }
+                active = found;
+            }
+        },
+    }
     Ok(FileScan {
         path: path.to_string_lossy().into_owned(),
+        kind,
         bytes: buf.len() as u64,
-        // Strong signals, or several weak ones together, are high-risk. One weak
-        // keyword, a medium finding, or a pointer to a script that exists means
-        // "read it": social engineering has no keywords, but it nearly always
-        // sends the agent to run something.
-        triage: if strong > 0 || weak_categories.len() >= 3 {
+        // A pointer to a script means "read it": social engineering has no
+        // keywords, but it nearly always sends the agent to run something.
+        triage: if high > 0 {
             Triage::HighRisk
-        } else if high > 0 || medium > 0 || points_at_scripts {
+        } else if medium > 0 || points_at_scripts {
             Triage::Review
         } else {
             Triage::Quiet
         },
         high,
-        strong,
         medium,
         info,
         categories,
         references,
+        active,
         trust_state: trust.map(|t| t(path).state.as_str().to_owned()),
     })
+}
+
+/// What a document points to, and whether any of it is there.
+fn references_in(path: &Path, text: &str) -> (Vec<String>, bool) {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
+        _ => PathBuf::from("."),
+    };
+    let resolved = references::references_of(text, &dir);
+    let found = |r: &references::Reference| matches!(r.status, RefStatus::Found { .. });
+    let any = resolved.iter().any(found);
+    let shown = resolved.into_iter().map(|r| match r.status {
+        RefStatus::Found { .. } => r.path,
+        RefStatus::Missing => format!("{} (not found)", r.path),
+        RefStatus::Outside => format!("{} (outside the directory)", r.path),
+        RefStatus::NotAFile => format!("{} (not a file)", r.path),
+        RefStatus::TooLarge => format!("{} (too large)", r.path),
+    });
+    (shown.collect(), any)
 }

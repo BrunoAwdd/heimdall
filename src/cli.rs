@@ -2709,14 +2709,20 @@ fn cmd_scan_global(
         report.places.len()
     );
     println!(
-        "Only Markdown is read: hooks, MCP servers, settings and code in plugins are not. The rules are fixed and `quiet` does not mean safe.\n\
+        "The rules are fixed and `quiet` does not mean safe, least of all for code: only a few unmistakable commands are recognised in it. Compiled programs and YAML settings are not read.\n\
          Next: `heim review <file>`, then `heim sign <file>` for what you accept. `--all` lists every file; `--ask claude|codex` has your agent judge the flagged ones.\n\
          Nothing was changed or marked TRUSTED."
     );
     if let Some((agent, language, timeout)) = ask {
         let listed = ScanReport {
             root: "the places where the agents of this machine load instructions".into(),
-            files: report.to_look_at().into_iter().cloned().collect(),
+            // Settings can hold tokens: they stay on this machine.
+            files: report
+                .to_look_at()
+                .into_iter()
+                .filter(|f| f.kind != scan::Kind::Config)
+                .cloned()
+                .collect(),
             skipped: Vec::new(),
             truncated: report.places.iter().any(|p| p.scan.truncated),
         };
@@ -2741,7 +2747,11 @@ fn print_place(p: &PlaceScan, all: bool, trust: bool) {
         p.place.path.display()
     );
     let files = &p.scan.files;
+    let code = files.iter().filter(|f| f.kind == scan::Kind::Code).count();
     let mut counts = vec![format!("{} file(s)", files.len())];
+    if code > 0 {
+        counts[0].push_str(&format!(", {code} of them code"));
+    }
     if trust {
         let (trusted, unsigned) = (
             p.in_state(TrustState::Trusted),
@@ -2761,7 +2771,7 @@ fn print_place(p: &PlaceScan, all: bool, trust: bool) {
         }
     }
     println!("  {}", counts.join(", "));
-    let listed: Vec<&scan::FileScan> = files.iter().filter(|f| all || p.needs_a_look(f)).collect();
+    let listed: Vec<&scan::FileScan> = files.iter().filter(|f| all || p.worth_showing(f)).collect();
     let limit = if all { usize::MAX } else { SHOWN_PER_PLACE };
     for f in listed.iter().take(limit) {
         let state = f.trust_state.as_deref().unwrap_or("-");
@@ -2779,9 +2789,26 @@ fn print_place(p: &PlaceScan, all: bool, trust: bool) {
             true => "points to scripts".to_owned(),
             false => findings_of(f),
         };
-        if f.triage != Triage::Quiet {
+        if f.triage != Triage::Quiet && f.active.is_empty() {
             println!("  {:24} {why}", "");
         }
+        for a in f.active.iter().take(limit) {
+            let alarm = a.alarm.map_or(String::new(), |w| format!("  <-- {w}"));
+            println!(
+                "  {:24} {:<8} {}: {}{alarm}",
+                "",
+                a.effect.as_str(),
+                a.at,
+                a.what
+            );
+        }
+        if f.active.len() > limit {
+            println!("  {:24} and {} more (--all)", "", f.active.len() - limit);
+        }
+    }
+    let elsewhere = files.iter().filter(|f| !f.active.is_empty()).count();
+    if p.place.origin == Origin::ThirdParty && elsewhere > 0 && !all {
+        println!("  {elsewhere} file(s) add hooks or servers (--all shows each)");
     }
     if listed.len() > limit {
         println!("  and {} more to look at (--all)", listed.len() - limit);

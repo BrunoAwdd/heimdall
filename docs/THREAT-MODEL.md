@@ -33,11 +33,13 @@
 | Sigstore root file that was already bad or old when imported | **Not mitigated**: the import shows its SHA-256, the operator must get it from a client that checks it |
 | Older version, correctly signed by a publisher, put back | Installed with `heim add`: `SCOPE_MISMATCH`, only the confirmed version is trusted. With a wider scope you gave: **not detected**, still `TRUSTED` until you revoke one of its files |
 | Publisher's repository taken over, without its signing key | `heim add` and `update` refuse: nothing the key did not sign is installed. An older signed version can be offered; `update` warns if you had it before, a first `add` cannot tell |
-| Publisher's signing key stolen, or a malicious publisher | **Not mitigated**: the signature is valid. Each version still needs your confirmation, with the changed files and the keyword scan in front of you |
+| Publisher's signing key stolen, or a malicious publisher | **Not mitigated**: the signature is valid. Each version still needs your confirmation, with the changed files and the scan in front of you |
 | Wrong key in the built-in catalog | **Not mitigated** beyond review of each entry and the key shown when you first add from that publisher |
 | Hostile repository attacking the download (paths, links, hooks, filters, size) | No checkout is made; unsafe paths, links and submodules are refused, and size and file count are limited. A flaw in `git` itself remains |
-| Malicious skill that nobody signed, installed with `heim add <address>` | **Up to you.** The scan and the list of files that can run are hints; the keyword scan misses plain social engineering. Your signature then makes it `TRUSTED` |
-| Older version of a skill you signed yourself, put back with its signature | `heim list` reports `SCOPE_MISMATCH`. `heim verify`: **not detected**, still `TRUSTED` until you revoke that `SKILL.md` |
+| Malicious skill that nobody signed, installed with `heim add <address>` | **Up to you.** The scan and the list of files that can run are hints; the scan misses plain social engineering. Your signature then makes it `TRUSTED` |
+| Older version of a skill you signed yourself, put back with its signature | `REVOKED`: `update` and `remove` revoke the signatures they replace. Restoring the trust store as well, from before that, is only noticed with the anchor |
+| Hook or MCP server added to an agent's settings | Listed by `heim scan --global`, only when you run it. Settings you signed become `TAMPERED` when they change, also when the agent itself changes them |
+| Malicious code inside a plugin or skill | **Mostly not detected**: the scan knows a few unmistakable commands. In a skill you or a publisher signed, code that changes later is `TAMPERED` |
 | File added to a skill you signed yourself | `UNSIGNED` when verified; `heim list` reports the folder as `TAMPERED`. `heim verify SKILL.md` stays `TRUSTED` |
 | Agent running `heim add` by itself | Needs a terminal and the passphrase, like `sign`. `--plan` is allowed and changes nothing |
 | `heim.lock` edited | Cannot raise trust. `update` and `remove` touch only folders that are unmodified copies of a signed version heim installed |

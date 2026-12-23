@@ -869,15 +869,33 @@ impl TrustStore {
         path: &str,
         now: u64,
     ) -> Result<bool> {
+        self.revoke_all(key, &[(hex_digest.to_owned(), path.to_owned())], now)
+    }
+
+    /// Like [`TrustStore::revoke_document`] for several, sealed once. A digest
+    /// is that of a document, or of one signature ([`SigFile::id`]).
+    ///
+    /// [`SigFile::id`]: crate::signature::SigFile::id
+    pub fn revoke_all(
+        &self,
+        key: &SigningKey,
+        digests: &[(String, String)],
+        now: u64,
+    ) -> Result<bool> {
         let (_, mut rev) = self.load_verified()?;
-        if rev.digest_revoked(hex_digest) {
+        let before = rev.documents.len();
+        for (hex_digest, path) in digests {
+            if !rev.digest_revoked(hex_digest) {
+                rev.documents.push(RevokedDocument {
+                    digest: format!("sha256:{hex_digest}"),
+                    path: path.clone(),
+                    revoked_at: now,
+                });
+            }
+        }
+        if rev.documents.len() == before {
             return Ok(false);
         }
-        rev.documents.push(RevokedDocument {
-            digest: format!("sha256:{hex_digest}"),
-            path: path.to_owned(),
-            revoked_at: now,
-        });
         self.save_revocations(&rev)?;
         self.seal(key)?;
         Ok(true)

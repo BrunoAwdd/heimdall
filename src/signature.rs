@@ -227,6 +227,13 @@ impl SigFile {
         msg
     }
 
+    /// Identifies this authorization: these bytes, this scope, this moment.
+    /// Taken from the signed part, so nobody without the key can give the same
+    /// authorization another id.
+    pub fn id(&self) -> String {
+        crypto::sha256_hex(&self.signed_message())
+    }
+
     pub fn to_text(&self) -> String {
         format!(
             "{}signature: {}\n",
