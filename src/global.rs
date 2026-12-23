@@ -212,6 +212,9 @@ impl PlaceScan {
         if broken(f) || f.triage == Triage::HighRisk {
             return true;
         }
+        if f.only_own_policy {
+            return false;
+        }
         let chosen = matches!(self.place.origin, Origin::Yours | Origin::Project);
         match f.kind {
             Kind::Code => false,

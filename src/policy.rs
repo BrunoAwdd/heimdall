@@ -83,6 +83,15 @@ pub fn block_state(text: &str) -> Result<BlockState> {
     })
 }
 
+/// `text` with the block heim itself wrote left blank, line for line, when it
+/// is exactly the one of this version. The policy has to name what it warns
+/// about, so a scan would flag it.
+pub fn without_own_block(text: &str) -> String {
+    let block = managed_block();
+    let blank = "\n".repeat(block.matches('\n').count());
+    text.replacen(&block, &blank, 1)
+}
+
 pub fn apply_block(text: &str) -> Result<String> {
     let block = managed_block();
     Ok(match find_block(text)? {
