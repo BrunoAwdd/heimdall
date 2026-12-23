@@ -398,3 +398,31 @@ fn moving_the_configuration_is_not_missed() {
     let all = changes(&list.files, &observe(&paths));
     assert!(all.iter().any(|c| c.change == Kinds::New));
 }
+
+#[test]
+fn the_settings_are_shown_but_only_a_person_changes_them() {
+    let env = Env::new();
+    put(&env, ".claude/CLAUDE.md", "Be brief.\n");
+    fs::create_dir_all(env.home.join(".codex")).unwrap();
+    let shown =
+        || -> Value { serde_json::from_slice(&heim(&env, &["config", "--json"]).stdout).unwrap() };
+    // Nothing is blocked unless somebody asks for it.
+    assert_eq!(
+        shown()["block"],
+        serde_json::json!({ "claude": false, "codex": false })
+    );
+    assert_eq!(shown()["default_expiry_days"], Value::Null);
+    let o = heim(&env, &["config"]);
+    assert_eq!(code(&o), 0);
+    assert!(out(&o).contains("block claude"), "{}", out(&o));
+    for args in [
+        &["approve", "--block=claude"][..],
+        &["approve", "--no-block"],
+        &["approve", "--no-block=codex"],
+        &["approve", "--block=nobody"],
+        &["approve", "--block", "--no-block"],
+    ] {
+        assert_ne!(code(&heim(&env, args)), 0, "{args:?}");
+    }
+    assert!(!env.home.join(".claude/settings.json").exists());
+}

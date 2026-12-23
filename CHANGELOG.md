@@ -8,6 +8,9 @@ Not released yet. There was no 0.4 release: everything below is new since 0.3.
   stopped, until you approve again. For Claude Code, Codex, Gemini CLI, Qwen Code, Grok Build and OpenCode, with what each of them
   [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed
   settings of an administrator, `enforced`.
+  It is optional and off by default. `--block=claude` is for one agent, and `--no-block` turns it off without approving
+  what changed.
+- **`heim config`** shows your settings in the terminal and changes them: which agents to block, how long signatures last.
 - **`heim install --project`** writes the policy into one repository, for Cursor and GitHub Copilot.
 - **A GitHub Action** for `heim audit` ([docs/CI.md](docs/CI.md#github-actions)).
 - **A [specification](docs/SPEC.md) of the signature format** with test vectors, and [fuzz targets](fuzz/README.md)
