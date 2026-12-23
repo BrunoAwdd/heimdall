@@ -18,11 +18,9 @@ fn the_catalog_is_listed_without_a_network() {
 #[test]
 fn a_build_that_cannot_verify_does_not_install() {
     let env = Env::new();
-    for args in [&["add", "nvidia/x", "--plan"][..], &["update"], &["list"]] {
-        let o = heim(&env, args);
-        assert_eq!(code(&o), 1);
-        assert!(out(&o).contains("--features oms"), "{}", out(&o));
-    }
+    let o = heim(&env, &["add", "nvidia/x", "--plan"]);
+    assert_eq!(code(&o), 1);
+    assert!(out(&o).contains("--features oms"), "{}", out(&o));
 }
 
 #[cfg(feature = "oms")]
@@ -35,7 +33,7 @@ mod oms {
     use heimdall::catalog::{self, Entry};
     use heimdall::error::Result;
     use heimdall::fetch::Repository;
-    use heimdall::install::{self, Candidate, Installed, Lock, OnDisk};
+    use heimdall::install::{self, Candidate, Installed, Judge, Lock, OnDisk, Vouch};
     use heimdall::publisher::{Publisher, PublisherScope};
     use serde_json::Value;
 
@@ -158,7 +156,7 @@ mod oms {
         let entry = up.entry();
         let wanted = Installed {
             name: skill.into(),
-            publisher: entry.name.clone(),
+            publisher: Some(entry.name.clone()),
             repository: entry.repository.clone(),
             branch: None,
             folder: format!("skills/{skill}"),
@@ -167,15 +165,25 @@ mod oms {
             installed_at: 0,
             dirs: parents(env).iter().map(|p| p.join(skill)).collect(),
             previous: Vec::new(),
+            signatures: Vec::new(),
         };
         let external = env.store.load_external().unwrap();
         let repository = Repository::open(&up.url(), None)?;
         let publisher = entry.publisher().unwrap();
-        install::check(&repository, wanted, &publisher, &external, T0, |_| Ok(())).map(|c| c.0)
+        install::check(&repository, wanted, Some(&publisher), &external, T0, |_| {
+            Ok(())
+        })
+        .map(|c| c.0)
     }
 
     fn apply(env: &Env, publisher: &Publisher, candidate: Candidate) -> Result<()> {
-        install::apply(&env.store, &env.key(), publisher, &[candidate], T0)
+        install::apply(
+            &env.store,
+            &env.key(),
+            Vouch::Publisher(publisher),
+            &[candidate],
+            T0,
+        )
     }
 
     fn add(env: &Env, up: &Upstream) {
@@ -528,9 +536,9 @@ mod oms {
         let env = Env::new();
         let up = Upstream::new(&env);
         add(&env, &up);
-        let external = env.store.load_external().unwrap();
+        let judge = Judge::new(&env.store, T0).unwrap();
         let entry = lock(&env).skills.remove(0);
-        let state = |d: &Path| install::on_disk(&external, &entry, d, T0);
+        let state = |d: &Path| judge.on_disk(&entry, d);
         let [dir, _] = installed(&env);
         assert_eq!(state(&dir), OnDisk::Untouched(true));
         assert_eq!(state(&env.home.join("none")), OnDisk::Missing);

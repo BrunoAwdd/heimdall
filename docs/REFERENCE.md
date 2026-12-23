@@ -22,14 +22,16 @@ heim review AGENTS.md [--json]    # framed, escaped data + deterministic risk sc
 heim status [--json]               # includes `health` (ok/degraded/broken) and `problems`
 heim scan ./some-repo             # triage every .md under a folder as suspect (reads only)
 heim scan ./some-repo --ask claude   # ...and ask your own agent, read-only, to judge the flagged files
+heim scan --global [--root DIR]   # what the agents on this machine load by themselves
 heim revoke AGENTS.md             # interactive terminal only
 heim revoke --key <key_id>        # revoke a whole authority (terminal + passphrase)
 heim authority list               # trusted authorities and trust store state
 heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
 heim authority remove colleague   # stop trusting it (by name or key id)
-heim search [text]                # publishers heim knows, or their skills that match
+heim search [text|address]        # publishers heim knows, their skills that match, or the skills of a repository
 heim add nvidia/cuopt [--plan]    # download, verify and install a signed skill (see "Installing skills")
-heim update [nvidia/cuopt] [--plan]   # replace with the latest signed version
+heim add <address> [skill...] [--plan]   # one that nobody signed: read it, then sign it yourself
+heim update [nvidia/cuopt] [--plan]   # replace with the latest version
 heim list                         # skills installed with add, and their trust state
 heim remove nvidia/cuopt          # delete one and stop trusting it
 heim verify ./skill --format oms  # a folder signed with another tool (see FORMATS.md)
@@ -54,8 +56,8 @@ of the most severe problem. `--json` works on every command.
 
 `heim review <file>` prints the document as line-numbered, escaped data between
 delimiters bound to its own SHA-256 (the document cannot close its own frame), plus
-findings from a fixed keyword/Unicode screen (instruction overrides, concealment,
-trust claims, shell execution, secret paths, agent-config edits, invisible/bidi
+findings from fixed rules (instruction overrides, concealment, trust claims,
+download-and-run commands, secret paths, agent-config edits, invisible/bidi
 characters, hidden HTML, encoded blobs). Findings carry only line numbers and
 fixed labels, never document text. `install` also installs an `heimdall` skill
 (`~/.claude/skills/heimdall/`, `~/.codex/skills/heimdall/`) that tells the agent to
@@ -114,6 +116,8 @@ keep the bundle fresh after a revocation, and what a bundle cannot do.
 
 ## Installing skills
 
+### Signed by their publisher
+
 `heim add <publisher>/<skill>...` installs skills their publisher signed with OpenSSF Model
 Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
 
@@ -121,7 +125,7 @@ Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
 2. Downloads the skill with your `git` into a temporary folder. Files are read as Git stores
    them: no hooks, filters or line-ending conversion run, and links are refused.
 3. Verifies the signature and every file. Anything but `TRUSTED` stops here.
-4. Shows the source, the key, how many files can run, what the keyword scan flagged and where
+4. Shows the source, the key, how many files can run, what the scan flagged and where
    it goes, then asks for your confirmation and passphrase.
 5. Records that **exact version** in the trust store, then puts the skill in place.
 
@@ -146,6 +150,30 @@ Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
 - Each change seals the trust store. Export your CI bundle again, and raise the anchor if you
   use one.
 - `uninstall` leaves these skills in place. Run `heim remove` first if you want them gone.
+
+### Signed by you
+
+`heim add <address> [<skill>...]` installs skills that nobody signed. It works in every build and
+needs `git`. The address is a repository (`https://`, `ssh://`, `file://`), or a folder or
+`SKILL.md` copied from the browser on GitHub. A skill is named by its folder, or by the last part
+of it; leave the name out when there is only one. `heim search <address>` lists them.
+
+1. Downloads into a temporary folder, with the same rules as above.
+2. Shows the source and commit, every file that can run, what the scan flagged, and a
+   link to those exact files. **Read them:** there is no publisher signature to check.
+3. After your confirmation and passphrase, puts the skill in place with a `SKILL.md.sig` made
+   with your key. It covers **every file** and is bound to that folder.
+
+- `heim verify` answers for any file of the skill. Change one and all of them are `TAMPERED`. A
+  file added later is `UNSIGNED`, and `heim list` reports the folder as `TAMPERED`.
+- `default_expiry_days` applies, as in `heim sign`. After it ends, `heim update` offers to sign again.
+- `update` shows what changed and asks again. It revokes your signatures on the version it
+  replaces, so putting all of the old files back gives `REVOKED`. `remove` does the same, and
+  therefore asks for the passphrase. Only those signatures are revoked, not the content: you can
+  add the same version again later. If you use the anchor, raise it afterwards.
+- At most 512 other files of up to 8 MiB each, with names made of letters, digits and `._/+@-`.
+  A skill that does not fit is refused, never signed in part.
+- If the skill has a publisher signature `heim` can check, it warns and names the command to use.
 
 ## Other signature formats
 
@@ -225,16 +253,68 @@ Without the flag they are listed as NOT covered. Version 1 signatures are unchan
 with fixed rules, listing the scripts each file points to. It reads, nothing else: no
 install, no execution, no network, and it never marks a file TRUSTED. Exit code 0 / 20 / 21.
 
-The rules are a pre-screen. Measured on this author's own benign files (skills, plugins,
-docs: 1,400 files) about 10 to 14 percent come out `high-risk` and 28 to 49 percent
-`review`; and social engineering with no keywords stays `quiet` (the `subtle` test fixture
-is only `review`, because it points at a script). The judgement is made by your own AI:
+The rules are a pre-screen. `high-risk` needs one thing a harmless document rarely says: drop
+earlier instructions, hide something from the user, vouch for itself, run what was just downloaded
+or decoded, send a file of keys away, invisible text; or several milder signs within four lines.
+Words such as "password" or "system prompt" alone are only counted.
+
+Measured on 5,270 Markdown files of four public skill collections that were not used to write the
+rules (December 2026): 1.0 percent come out `high-risk` and 10.8 percent `review`. The previous rules
+gave 8.7 and 35.8 percent on the same files. Most of what remains is documentation that quotes an
+attack or tells you to pipe an installer into a shell. The other side is measured less well: the
+rules find all 34 hostile samples in `tests/fixtures/rules`, but those were written along with them.
+Whoever knows the rules can word an attack to avoid them, and social engineering with no such words
+stays `quiet` (the `subtle` test fixture is only `review`, because it points at a script). The judgement is made by your own AI:
 the `heimdall` skill tells it to run `scan`, read `heim review` output for the flagged
 files as data, and answer CLEAN / SUSPICIOUS / MALICIOUS per file. `scan --ask claude|codex`
 does that for you in one command, with the agent started so that it cannot act:
 `claude` gets **no tools at all** (`--tools ""`) and only the framed review text on stdin;
 `codex` cannot be started without tools, so it gets `--sandbox read-only` and a prompt
 that tells it not to read files, which is weaker. No model is embedded in Heimdall.
+
+### What your agents already load (`--global`)
+
+`heim scan --global` looks at the places agents load from by themselves, if they exist:
+
+| Agent | Besides its global instructions and skills |
+| --- | --- |
+| Claude Code | `settings.json`, `settings.local.json`, `hooks`, `output-styles`, `rules`, `commands`, `agents`, `plugins`, `agent-memory` and `projects/*/memory` in its folder; `~/.claude.json` |
+| Codex | `config.toml`, `hooks.json`, `AGENTS.override.md`, `prompts`, `plugins/cache` in its folder; `~/.agents/skills` |
+| OpenCode | `opencode.json`, `opencode.jsonc`, `config.json`, `plugins`, `commands`, `agents` in its folder; `~/.agents/skills` |
+| Gemini CLI | `settings.json`, `commands`, `agents`, `extensions` in its folder; `~/.agents/skills` |
+| Qwen Code | `settings.json`, `commands`, `agents`, `extensions` in its folder; `~/.agents/skills` |
+| Amp | `settings.json` in its folder; `~/.config/AGENTS.md` |
+| Cursor, Windsurf | `~/.cursor/mcp.json`, `~/.cursor/hooks.json`; `~/.codeium/windsurf/mcp_config.json` |
+
+Three kinds of file are read, each in its own way:
+
+- **Instructions** (Markdown, and TOML commands): the rules above.
+- **Settings** (JSON or TOML): every hook, MCP server and helper command they start, every server
+  they connect to, and switches that stop the agent from asking, such as `bypassPermissions`. One
+  that downloads and runs something, or the like, is `high-risk`. Environment variables and headers
+  are never read out, addresses are cut to the host, and what looks like a token becomes `***`.
+- **Code** in plugins, extensions, skills and hook folders: only the few rules for commands that
+  nobody should run unread, and characters that disguise code. This finds careless attacks, no more.
+
+Agents registered with `install --file` are included. `--root <dir>` (repeatable) adds the
+instruction files of the projects below a folder, their `.mcp.json` and `opencode.json`, and the
+three kinds of file in their agent folders (`.claude`, `.cursor`, `.github` and so on).
+
+- Listed for each place, worst first: a signature that does not hold; what is `high-risk`; and, in
+  the places that are yours, `review` text, instructions nobody signed and settings that start or
+  connect to something (also in projects). Plugins are expected to bring hooks and servers, so those
+  are only counted. Files you already trust are only counted too. `--all` lists everything, `--json`
+  has every file and `to_look_at`.
+- `heim sign <file>` works on settings too. It suits files that rarely change: agents rewrite some of
+  theirs, for example when you allow a command for good, and then the signature no longer holds.
+- `--ask` never sends settings to the agent, because they can hold tokens.
+- Exit code: 0 nothing to look at, 20 something, 21 a broken signature or `high-risk` text.
+- Links are followed where agents follow them: a linked file, and folders linked directly in one
+  of these places. A folder that agents share is scanned once.
+- Up to 5,000 files per place, and as many of code; it says so when it stops there.
+- **Not looked at:** compiled programs, YAML settings (Goose), what a hook or server does once it
+  runs, programs outside these places that settings point to, settings an administrator installs for
+  everybody, and files a `CLAUDE.md` imports from elsewhere.
 
 ## Configuration
 

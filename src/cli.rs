@@ -13,6 +13,7 @@ use crate::audit::{AuditReport, EventLog};
 use crate::crypto;
 use crate::error::{Error, Result};
 use crate::external::{ExternalVerifier, Format as ExternalFormat};
+use crate::global::{self, GlobalReport, Origin, PlaceScan};
 use crate::keyfile::{Format, KdfParams};
 use crate::launcher;
 use crate::manifest::Manifest;
@@ -25,7 +26,8 @@ use crate::scan::{self, ScanReport, Triage};
 use crate::signature::{ScopeKind, SignPlan};
 use crate::skill::{self, SkillState};
 use crate::trust_store::{
-    AnchorStatus, Paths, TrustStore, authority_file_name, check_passphrase, write_atomic,
+    AnchorStatus, Paths, TrustStore, authority_file_name, check_passphrase, shown_up_to,
+    write_atomic,
 };
 use crate::verifier::{Report, TrustState, Verifier};
 use zeroize::Zeroizing;
@@ -161,9 +163,18 @@ pub enum Command {
     /// nothing is installed, executed or followed; never marks a file TRUSTED).
     /// Exit code: 0 all quiet, 20 some file needs a look, 21 high-risk findings.
     Scan {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        /// Also list the quiet files.
+        /// A folder (default: the current one).
+        #[arg(conflicts_with = "global")]
+        path: Option<PathBuf>,
+        /// Scan what the agents on this machine load by themselves instead:
+        /// global instructions, skills, commands, subagents, plugins, memory.
+        #[arg(long)]
+        global: bool,
+        /// With --global: also the instruction files of the projects below
+        /// this folder. Can be repeated.
+        #[arg(long, value_name = "DIR", requires = "global")]
+        root: Vec<PathBuf>,
+        /// Also list the quiet files, and with --global every file.
         #[arg(long)]
         all: bool,
         /// Then ask your own agent CLI to judge the flagged files, started
@@ -199,18 +210,21 @@ pub enum Command {
         action: AuthorityAction,
     },
     /// Find skills to install. Alone, lists the publishers heim knows; with a
-    /// text, downloads their lists and shows the skills that match.
+    /// text, downloads their lists and shows the skills that match; with the
+    /// address of a repository, lists every skill in it.
     Search {
         text: Option<String>,
         /// Use this catalog file instead of the built-in list.
         #[arg(long, value_name = "FILE")]
         catalog: Option<PathBuf>,
     },
-    /// Download signed skills, verify them and install them for your agents
+    /// Download skills, check them and install them for your agents
     /// (interactive terminal, passphrase).
     Add {
-        /// `<publisher>/<skill>`, for example `nvidia/cuopt`. One publisher at
-        /// a time.
+        /// `<publisher>/<skill>`, for example `nvidia/cuopt`: signed by the
+        /// publisher. Or the address of a repository or of a folder in it,
+        /// then the names of the skills: heim shows what they contain and you
+        /// sign them with your own key.
         #[arg(required = true)]
         skills: Vec<String>,
         /// An agent name, `auto` (the agents found here) or `all`.
@@ -228,7 +242,7 @@ pub enum Command {
         #[arg(long)]
         plan: bool,
     },
-    /// Replace installed skills with their latest signed version, after showing
+    /// Replace installed skills with their latest version, after showing
     /// what changed (interactive terminal, passphrase).
     Update {
         /// Skills to update; all of them when none is named.
@@ -541,17 +555,22 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
         Command::Review { file } => cmd_review(&store, &file, json),
         Command::Scan {
             path,
+            global,
+            root,
             all,
             ask,
             answer_in,
             timeout_secs,
-        } => cmd_scan(
-            &store,
-            &path,
-            all,
-            json,
-            ask.map(|a| (a, answer_in, timeout_secs)),
-        ),
+        } => {
+            let ask = ask.map(|a| (a, answer_in, timeout_secs));
+            check_ask(ask.as_ref(), json)?;
+            if global {
+                cmd_scan_global(&store, &root, all, json, ask)
+            } else {
+                let path = path.unwrap_or_else(|| PathBuf::from("."));
+                cmd_scan(&store, &path, all, json, ask)
+            }
+        }
         Command::Status => cmd_status(&store, json),
         Command::Revoke { file, key } => match (file, key) {
             (Some(file), None) => cmd_revoke(&store, &file, json),
@@ -991,7 +1010,7 @@ fn cmd_verify(
     json: bool,
 ) -> Result<u8> {
     let installed = match (trust, format, signature) {
-        (Trust::Store(store), None, None) => skills::folder_of(store, file),
+        (Trust::Store(store), None, None) => skills::verify_installed(trust, store, file)?,
         _ => None,
     };
     let report = match format.and_then(FormatArg::external) {
@@ -1005,8 +1024,8 @@ fn cmd_verify(
                     .into(),
             ));
         }
-        None => match &installed {
-            Some(dir) => skills::verify_inside(trust, file, dir)?,
+        None => match installed {
+            Some(report) => report,
             None => trust.native()?.verify(file),
         },
     };
@@ -1028,17 +1047,29 @@ fn cmd_audit(trust: &Trust<'_>, root: &Path, formats: &[FormatArg], json: bool) 
         .transpose()?;
     let others: Vec<ExternalFormat> = formats.iter().filter_map(|f| f.external()).collect();
     let installed = match trust {
-        Trust::Store(store) => skills::installed_dirs(store),
-        Trust::Bundle(_) => Vec::new(),
+        Trust::Store(store) => Some(skills::InstalledDirs::load(store)),
+        Trust::Bundle(_) => None,
     };
-    let audit = match &native {
-        Some(verifier) if others.is_empty() && installed.is_empty() => {
+    let folders: &[PathBuf] = installed.as_ref().map_or(&[], |i| &i.publishers);
+    let mut audit = match &native {
+        Some(verifier) if others.is_empty() && folders.is_empty() => {
             AuditReport::run(root, verifier)?
         }
         _ => trust
             .external()?
-            .audit(root, native.as_ref(), &others, &installed)?,
+            .audit(root, native.as_ref(), &others, folders)?,
     };
+    // Documents that the operator's signature on an installed skill covers.
+    if let (Some(verifier), Some(installed)) = (&native, &installed) {
+        for r in &mut audit.results {
+            let path = PathBuf::from(&r.path);
+            if r.state == TrustState::Unsigned
+                && let Some(skills::Place::Own(dir, real)) = installed.find(&path)
+            {
+                *r = skills::verify_own(verifier, &path, &dir, &real);
+            }
+        }
+    }
     let trusted = audit.count(TrustState::Trusted);
     // The local store's audit log records the run; a bundle has none.
     if let Trust::Store(store) = trust {
@@ -2505,40 +2536,58 @@ fn offer_skill_signatures(store: &TrustStore, paths: &[PathBuf]) {
     }
 }
 
-fn cmd_scan(
-    store: &TrustStore,
-    root: &Path,
-    all: bool,
-    json: bool,
-    ask: Option<(AskArg, String, u64)>,
-) -> Result<u8> {
+type Ask = (AskArg, String, u64);
+
+fn check_ask(ask: Option<&Ask>, json: bool) -> Result<()> {
     if ask.is_some() && json {
         return Err(Error::Refused(
             "--ask prints the agent's answer as text; it cannot be combined with --json".into(),
         ));
     }
-    if let Some((_, language, _)) = &ask
+    if let Some((_, language, _)) = ask
         && !launcher::valid_language(language)
     {
         return Err(Error::Refused(
             "--answer-in must be a plain language name".into(),
         ));
     }
-    // Scanning needs no trust store; when there is a usable one, the trust
-    // state of each file is shown for information.
-    let verifier = if store.is_initialized() {
-        match now().and_then(|ts| Verifier::from_store(store, ts)) {
-            Ok(v) => Some(v),
-            Err(e @ Error::Anchor(_)) => {
-                eprintln!("warning: {e}");
-                None
-            }
-            Err(_) => None,
+    Ok(())
+}
+
+/// Scanning needs no trust store; when there is a usable one, the trust state
+/// of each file is shown for information.
+fn trust_for_scan(store: &TrustStore) -> Option<impl Fn(&Path) -> Report> {
+    if !store.is_initialized() {
+        return None;
+    }
+    match skills::trust_of(store) {
+        Ok(trust) => Some(trust),
+        Err(e) => {
+            eprintln!("warning: trust states are not shown: {e}");
+            None
         }
-    } else {
-        None
-    };
-    let report = ScanReport::run(root, verifier.as_ref())?;
+    }
+}
+
+fn findings_of(f: &scan::FileScan) -> String {
+    let each: Vec<String> = f
+        .categories
+        .iter()
+        .map(|(c, n)| format!("{c}x{n}"))
+        .collect();
+    each.join(", ")
+}
+
+fn cmd_scan(
+    store: &TrustStore,
+    root: &Path,
+    all: bool,
+    json: bool,
+    ask: Option<Ask>,
+) -> Result<u8> {
+    let trust = trust_for_scan(store);
+    let trust = trust.as_ref().map(|t| t as &scan::TrustOf<'_>);
+    let report = ScanReport::run(root, trust)?;
     if json {
         println!(
             "{}",
@@ -2569,11 +2618,6 @@ fn cmd_scan(
         .iter()
         .filter(|f| all || f.triage != Triage::Quiet)
     {
-        let cats: Vec<String> = f
-            .categories
-            .iter()
-            .map(|(c, n)| format!("{c}x{n}"))
-            .collect();
         println!(
             "  {:<9} {}{}",
             f.triage.as_str(),
@@ -2582,8 +2626,8 @@ fn cmd_scan(
                 .as_deref()
                 .map_or(String::new(), |t| format!("  [{t}]"))
         );
-        if !cats.is_empty() {
-            println!("            {}", cats.join(", "));
+        if !f.categories.is_empty() {
+            println!("            {}", findings_of(f));
         }
         if !f.references.is_empty() {
             println!("            refers to: {}", f.references.join(", "));
@@ -2604,9 +2648,186 @@ fn cmd_scan(
          Nothing was installed, executed or marked TRUSTED."
     );
     if let Some((agent, language, timeout)) = ask {
-        ask_agent(store, &report, agent, &language, timeout, verifier.as_ref())?;
+        ask_agent(store, &report, agent, &language, timeout, trust)?;
     }
     Ok(report.exit_code())
+}
+
+/// Files listed per place unless `--all` asks for every one.
+const SHOWN_PER_PLACE: usize = 10;
+
+fn cmd_scan_global(
+    store: &TrustStore,
+    projects: &[PathBuf],
+    all: bool,
+    json: bool,
+    ask: Option<Ask>,
+) -> Result<u8> {
+    let mut roots = Vec::new();
+    for p in projects {
+        if !p.is_dir() {
+            return Err(Error::Refused(format!("{} is not a folder", p.display())));
+        }
+        roots.push(std::path::absolute(p).map_err(|e| Error::io(p, e))?);
+    }
+    let trust = trust_for_scan(store);
+    let trust = trust.as_ref().map(|t| t as &scan::TrustOf<'_>);
+    let report = GlobalReport::run(global::places(&store.paths, &roots), trust);
+    if json {
+        let look: Vec<&str> = report
+            .to_look_at()
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "trust_checked": trust.is_some(),
+                "to_look_at": look,
+                "places": report.places,
+            }))
+            .map_err(|e| Error::Config(e.to_string()))?
+        );
+        return Ok(report.exit_code());
+    }
+    if report.places.is_empty() {
+        println!("No agent on this machine loads instructions from a place heim knows.");
+        return Ok(0);
+    }
+    if trust.is_none() {
+        println!("Trust states are not shown: heim has no usable trust store (`heim setup`).");
+    }
+    let empty = |p: &PlaceScan| p.scan.files.is_empty() && p.scan.skipped.is_empty();
+    let places = report.places.iter();
+    for p in places.filter(|p| p.place.origin == Origin::Project || !empty(p)) {
+        print_place(p, all, trust.is_some());
+    }
+    let look = report.to_look_at().len();
+    let files: usize = report.places.iter().map(|p| p.scan.files.len()).sum();
+    println!(
+        "\n{files} file(s) in {} place(s), {look} to look at.",
+        report.places.len()
+    );
+    println!(
+        "The rules are fixed and `quiet` does not mean safe, least of all for code: only a few unmistakable commands are recognised in it. Compiled programs and YAML settings are not read.\n\
+         Next: `heim review <file>`, then `heim sign <file>` for what you accept. `--all` lists every file; `--ask claude|codex` has your agent judge the flagged ones.\n\
+         Nothing was changed or marked TRUSTED."
+    );
+    if let Some((agent, language, timeout)) = ask {
+        let listed = ScanReport {
+            root: "the places where the agents of this machine load instructions".into(),
+            // Settings can hold tokens: they stay on this machine.
+            files: report
+                .to_look_at()
+                .into_iter()
+                .filter(|f| f.kind != scan::Kind::Config)
+                .cloned()
+                .collect(),
+            skipped: Vec::new(),
+            truncated: report.places.iter().any(|p| p.scan.truncated),
+        };
+        ask_agent(store, &listed, agent, &language, timeout, trust)?;
+    }
+    Ok(report.exit_code())
+}
+
+fn print_place(p: &PlaceScan, all: bool, trust: bool) {
+    let origin = match p.place.origin {
+        Origin::ThirdParty => " (downloaded)",
+        Origin::Memory => " (written by the agent)",
+        Origin::Yours | Origin::Project => "",
+    };
+    let who = match p.place.agents.is_empty() {
+        true => String::new(),
+        false => format!("{} ", p.place.agents.join(", ")),
+    };
+    println!(
+        "\n{who}{}{origin}: {}",
+        p.place.what,
+        p.place.path.display()
+    );
+    let files = &p.scan.files;
+    let code = files.iter().filter(|f| f.kind == scan::Kind::Code).count();
+    let mut counts = vec![format!("{} file(s)", files.len())];
+    if code > 0 {
+        counts[0].push_str(&format!(", {code} of them code"));
+    }
+    if trust {
+        let (trusted, unsigned) = (
+            p.in_state(TrustState::Trusted),
+            p.in_state(TrustState::Unsigned),
+        );
+        counts.push(format!("{trusted} trusted"));
+        counts.push(format!("{unsigned} unsigned"));
+        match files.len() - trusted - unsigned {
+            0 => {}
+            n => counts.push(format!("{n} WITH A SIGNATURE THAT DOES NOT HOLD")),
+        }
+    }
+    for t in [Triage::HighRisk, Triage::Review] {
+        match p.scan.count(t) {
+            0 => {}
+            n => counts.push(format!("{n} {}", t.as_str())),
+        }
+    }
+    println!("  {}", counts.join(", "));
+    let listed: Vec<&scan::FileScan> = files.iter().filter(|f| all || p.worth_showing(f)).collect();
+    let limit = if all { usize::MAX } else { SHOWN_PER_PLACE };
+    for f in listed.iter().take(limit) {
+        let state = f.trust_state.as_deref().unwrap_or("-");
+        let path = Path::new(&f.path);
+        let path = match path.strip_prefix(&p.place.path) {
+            Ok(short) if !short.as_os_str().is_empty() => short,
+            _ => path,
+        };
+        println!(
+            "  {state:<14} {:<9} {}",
+            f.triage.as_str(),
+            shown_up_to(&path.to_string_lossy(), 200)
+        );
+        let why = match f.categories.is_empty() {
+            true => "points to scripts".to_owned(),
+            false => findings_of(f),
+        };
+        if f.triage != Triage::Quiet && f.active.is_empty() {
+            println!("  {:24} {why}", "");
+        }
+        for a in f.active.iter().take(limit) {
+            let alarm = a.alarm.map_or(String::new(), |w| format!("  <-- {w}"));
+            println!(
+                "  {:24} {:<8} {}: {}{alarm}",
+                "",
+                a.effect.as_str(),
+                a.at,
+                a.what
+            );
+        }
+        if f.active.len() > limit {
+            println!("  {:24} and {} more (--all)", "", f.active.len() - limit);
+        }
+    }
+    let elsewhere = files.iter().filter(|f| !f.active.is_empty()).count();
+    if p.place.origin == Origin::ThirdParty && elsewhere > 0 && !all {
+        println!("  {elsewhere} file(s) add hooks or servers (--all shows each)");
+    }
+    if listed.len() > limit {
+        println!("  and {} more to look at (--all)", listed.len() - limit);
+    }
+    for s in p.scan.skipped.iter().take(limit) {
+        println!("  skipped {} ({})", shown_up_to(&s.path, 200), s.reason);
+    }
+    if p.scan.skipped.len() > limit {
+        println!(
+            "  and {} more skipped (--all)",
+            p.scan.skipped.len() - limit
+        );
+    }
+    if p.scan.truncated {
+        println!(
+            "  stopped after {} files: the rest was NOT looked at",
+            scan::MAX_FILES
+        );
+    }
 }
 
 fn ask_agent(
@@ -2615,7 +2836,7 @@ fn ask_agent(
     agent: AskArg,
     language: &str,
     timeout_secs: u64,
-    verifier: Option<&Verifier>,
+    trust_of: Option<&scan::TrustOf<'_>>,
 ) -> Result<()> {
     if report.files.iter().all(|f| f.triage == Triage::Quiet) {
         println!("\nNothing was flagged, so the agent was not asked.");
@@ -2629,8 +2850,8 @@ fn ask_agent(
     let review_of = |f: &scan::FileScan| -> std::result::Result<String, String> {
         let path = Path::new(&f.path);
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let trust = match verifier {
-            Some(v) => v.verify(path),
+        let trust = match trust_of {
+            Some(t) => t(path),
             None => Report::new(path, TrustState::Error, "not checked"),
         };
         review::review(&f.path, &bytes, &trust).map(|r| r.framed)

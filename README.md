@@ -113,40 +113,58 @@ Later, `heim status --json` has a `next_steps` list for you or your agent.
 | **Signatures that mean something** | Detached Ed25519 `.sig` over the exact bytes, bound to the file's path (or name), with optional expiry. Copy it elsewhere or change one byte: `TAMPERED` or `SCOPE_MISMATCH`. Eight states, one exit code each, never "probably fine". |
 | **A key an agent cannot use** | Encrypted at rest (Argon2id + XChaCha20-Poly1305). The passphrase is read only from your terminal: never from an environment variable, an argument or a cache. `sign`, `revoke` and key changes refuse to run without a terminal, so an agent cannot press the button. |
 | **Scripts included** | A signature over `AGENTS.md` does not cover the `tools/preflight.sh` it tells the agent to run. `sign` lists those files; `--cover-referenced` binds them so changing one makes the document `TAMPERED`. |
-| **An antivirus for markdown** | `heim scan <folder>` triages every `.md` (read-only: nothing is installed, executed or followed) and `--ask claude` has your own agent, started with no tools, judge the flagged ones. No model is built in. |
+| **An antivirus for markdown** | `heim scan <folder>` triages every `.md` (read-only: nothing is installed, executed or followed) and `--ask claude` has your own agent, started with no tools, judge the flagged ones. `heim scan --global` does it for everything your agents already load. No model is built in. |
 | **Reviewing hostile text safely** | `heim review <file>` prints the document as framed, escaped data plus a fixed-rule risk scan, so an agent can analyse it without being injected by it. |
 | **A trust store that notices tampering** | Keys, authorities and revocations are covered by a signed manifest; drop in a `.pub` or delete a revocation and everything fails closed until you look. |
 | **An optional root anchor** | `heim anchor` shows how to pin your key and a minimum sequence in a file only an administrator can write, so a replaced authority or a rolled-back store fails too. Without root, everything works as before. |
 | **Revocation** | Revoke one document version or a whole key. |
 | **CI and teams** | `heim bundle export` writes the public half; CI verifies with `heim audit . --bundle .heimdall --pin <key id>`, with no key and no home folder. See [docs/CI.md](docs/CI.md). |
-| **An installer that refuses strangers** | `heim add nvidia/cuopt` downloads a skill, checks its signature and installs that exact version, after you confirm. See [below](#install-skills-signed-by-others). |
+| **An installer that refuses strangers** | `heim add nvidia/cuopt` downloads a skill, checks its signature and installs that exact version, after you confirm. For one that nobody signed, it shows you what is inside and you sign it with your own key. See [below](#install-skills). |
 | **Skills signed by others** | Optional: verify OpenSSF Model Signing folders and Sigstore bundles offline, only from publishers you name and only where you allow them. See [docs/FORMATS.md](docs/FORMATS.md). |
 | **Nine agents, any other by file** | Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, Windsurf, Goose, Amp, Grok; `install --file` for anything that reads a markdown file. |
 | **No telemetry, no network of its own** | `heim` has no network code, and the config file rejects `telemetry = true`. Only `add`, `update` and `search` go online, by running the `git` you already have, when you type them. |
 
-## Install skills signed by others
+## Install skills
 
 ```sh
-heim search cuopt                 # find signed skills
+heim search cuopt                 # find skills signed by a known publisher
 heim add nvidia/cuopt             # download, verify, show, ask, install for your agents
+heim add https://github.com/anthropics/skills pdf   # from any repository: you read it, YOU sign it
 heim list                         # what is installed, and whether it is still TRUSTED
 heim update                       # show what changed, then replace
 heim remove nvidia/cuopt
 ```
 
-There is no Heimdall server. `heim` knows a short [list of publishers](catalog/) and where each
-keeps its skills; the skills stay in the publisher's own repository. Being on the list grants
-nothing: you see the key, you confirm with your passphrase, and only the exact version you
-confirmed becomes `TRUSTED`. Change one file, or put an older version back, and it stops being so.
+There is no Heimdall server: skills stay in the repository of whoever makes them, and `heim`
+fetches them with your own `git`. Nothing is installed until you confirm in a terminal with your
+passphrase, and only the exact version you confirmed becomes `TRUSTED`.
 
-NVIDIA is the only publisher listed so far. Unsigned skills are refused. These commands need a
-build with the optional formats (it needs a C compiler) and `git`:
+- **Signed by its publisher** (`<publisher>/<skill>`): `heim` knows a short [list](catalog/) of
+  publishers, NVIDIA so far. Being on it grants nothing: you see the key and decide.
+- **Signed by nobody** (an address): `heim` shows what can run and what the scan flagged,
+  with a link to the exact files. If you accept, you sign them with your own key. That records
+  *your* decision. It does not tell you who wrote the skill, or that it is safe.
+
+Skills signed by a publisher need a build with the optional formats (and a C compiler). The rest
+works in every build:
 
 ```sh
 cargo install --locked --features sigstore --git https://github.com/BrunoAwdd/heimdall
 ```
 
 Details are in the [reference](docs/REFERENCE.md#installing-skills).
+
+## See what your agents already load
+
+```sh
+heim scan --global                    # instructions, skills, plugins, hooks, MCP servers, memory
+heim scan --global --root ~/projects  # and what the projects there would load
+```
+
+For each place it says how many files are trusted, and lists the ones to look at: broken
+signatures first, then what is suspicious, then your own instructions that nobody signed. Hooks and
+MCP servers are listed one by one, with what they run or connect to and without any tokens. It only
+reads, and it is a pre-screen: quiet does not mean safe, least of all for code inside plugins.
 
 ## Supported agents
 

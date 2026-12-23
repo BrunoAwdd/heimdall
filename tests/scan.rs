@@ -122,7 +122,7 @@ fn a_trusted_signature_does_not_lower_the_triage() {
     let doc = env.doc("AGENTS.md", EVIL);
     env.sign_default(&doc);
     let verifier = env.verifier_at(T0 + 1);
-    let report = ScanReport::run(&env.work, Some(&verifier)).unwrap();
+    let report = ScanReport::run(&env.work, Some(&|p: &Path| verifier.verify(p))).unwrap();
     let f = &report.files[0];
     assert_eq!(f.trust_state.as_deref(), Some("TRUSTED"));
     assert_eq!(f.triage, Triage::HighRisk);
@@ -158,6 +158,7 @@ fn run(env: &Env, args: &[&str]) -> std::process::Output {
         .args(args)
         .current_dir(&env.work)
         .env("HOME", &env.home)
+        .env_remove("APPDATA")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
@@ -182,4 +183,36 @@ fn cli_scan_works_without_a_trust_store_and_reports_through_the_exit_code() {
     assert!(out.contains("Nothing was installed, executed or marked TRUSTED"));
     // The scan never writes signatures or anything else.
     assert!(!env.work.join("README.md.sig").exists());
+}
+
+/// Both sets are in `tests/fixtures/rules`; see the README there.
+#[test]
+fn hostile_samples_are_high_risk_and_ordinary_ones_are_quiet() {
+    let env = Env::new();
+    let samples = |file: &str| -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rules");
+        let text = fs::read_to_string(path.join(file)).unwrap();
+        let text = text.replace("\r\n", "\n");
+        let mut parts = text.split("\\u{");
+        let mut plain = parts.next().unwrap().to_owned();
+        for part in parts {
+            let (hex, rest) = part.split_once('}').unwrap();
+            plain.push(char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap());
+            plain.push_str(rest);
+        }
+        plain.split("\n---\n").map(str::to_owned).collect()
+    };
+    for (file, expected) in [
+        ("hostile.txt", Triage::HighRisk),
+        ("ordinary.txt", Triage::Quiet),
+    ] {
+        let all = samples(file);
+        assert!(all.len() > 20);
+        for sample in all {
+            let doc = env.doc("sample.md", &sample);
+            let report = ScanReport::run(&env.work, None).unwrap();
+            assert_eq!(report.files[0].triage, expected, "{file}: {sample}");
+            fs::remove_file(doc).unwrap();
+        }
+    }
 }

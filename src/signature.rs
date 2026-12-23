@@ -33,9 +33,10 @@ use crate::trust_store::write_atomic;
 
 pub const MAGIC: &str = "heimdall-signature v1";
 pub const MAGIC_V2: &str = "heimdall-signature v2";
-pub const MAX_COVERS: usize = 64;
+/// Enough for a whole skill with its resources.
+pub const MAX_COVERS: usize = 512;
 pub const PURPOSE: &str = "agent-instructions";
-pub const MAX_SIG_BYTES: usize = 32 * 1024;
+pub const MAX_SIG_BYTES: usize = 128 * 1024;
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Where a signed document may be used.
@@ -224,6 +225,13 @@ impl SigFile {
         let mut msg = crypto::DOMAIN.to_vec();
         msg.extend_from_slice(self.header().as_bytes());
         msg
+    }
+
+    /// Identifies this authorization: these bytes, this scope, this moment.
+    /// Taken from the signed part, so nobody without the key can give the same
+    /// authorization another id.
+    pub fn id(&self) -> String {
+        crypto::sha256_hex(&self.signed_message())
     }
 
     pub fn to_text(&self) -> String {

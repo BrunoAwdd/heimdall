@@ -712,6 +712,7 @@ mod oms {
                 .env_clear();
             if home {
                 c.env("HOME", &env.home);
+                c.env_remove("APPDATA");
             }
             c.output().unwrap()
         };

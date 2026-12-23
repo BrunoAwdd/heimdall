@@ -214,15 +214,22 @@ impl Verifier {
         report.expires_at = sig.expires_at;
 
         let key = self.authorities.get(&sig.key_id);
+        let signature_valid =
+            key.is_some_and(|k| crypto::verify(k, &sig.signed_message(), &sig.signature));
         // Files the signature also covers count as part of the signed content.
-        let covers_problem = sig.check_covers(doc).err();
+        // Only a genuine list is worth reading that many files for.
+        let covers_problem = match signature_valid {
+            true => sig.check_covers(doc).err(),
+            false => None,
+        };
         let checks = Checks {
             signer_known: key.is_some(),
-            signature_valid: key
-                .is_some_and(|k| crypto::verify(k, &sig.signed_message(), &sig.signature)),
+            signature_valid,
             digest_matches: sig.digest == digest && covers_problem.is_none(),
             key_revoked: self.revocations.key_revoked(&sig.key_id),
-            document_revoked: self.revocations.digest_revoked(&digest),
+            // What was authorized, or this one authorization of it.
+            document_revoked: self.revocations.digest_revoked(&digest)
+                || self.revocations.digest_revoked(&sig.id()),
             expired: sig.expires_at.is_some_and(|expires| self.now >= expires),
             scope_permits: sig.scope.permits(doc),
         };

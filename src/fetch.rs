@@ -96,6 +96,64 @@ pub fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// What an address given by the operator points to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub url: String,
+    pub branch: Option<String>,
+    /// A folder in the repository; empty for the whole of it.
+    pub folder: String,
+}
+
+/// Reads the address of a repository, or of a folder or `SKILL.md` as GitHub
+/// shows it in a browser.
+pub fn parse_address(text: &str) -> Result<Address> {
+    let whole = |url: &str| Address {
+        url: url.to_owned(),
+        branch: None,
+        folder: String::new(),
+    };
+    check_url(text)?;
+    let page = ["https://github.com/", "https://www.github.com/"]
+        .iter()
+        .find_map(|site| text.strip_prefix(site));
+    let Some(page) = page else {
+        return Ok(whole(text));
+    };
+    let page = page.split(['?', '#']).next().unwrap_or(page);
+    let parts: Vec<&str> = page.trim_end_matches('/').split('/').collect();
+    let bad = || {
+        Error::Refused(format!(
+            "`{}` is not the address of a repository or of a folder in one",
+            shown_up_to(text, 120)
+        ))
+    };
+    let (owner, repo, rest) = match parts.as_slice() {
+        [owner, repo, rest @ ..] => (*owner, repo.trim_end_matches(".git"), rest),
+        _ => return Err(bad()),
+    };
+    if !is_plain_name(owner) || !is_plain_name(repo) {
+        return Err(bad());
+    }
+    let mut address = whole(&format!("https://github.com/{owner}/{repo}"));
+    match rest {
+        [] => {}
+        ["tree", branch, folder @ ..] => {
+            address.branch = Some((*branch).to_owned());
+            address.folder = folder.join("/");
+        }
+        ["blob", branch, folder @ .., "SKILL.md"] => {
+            address.branch = Some((*branch).to_owned());
+            address.folder = folder.join("/");
+        }
+        _ => return Err(bad()),
+    }
+    if !address.folder.is_empty() && !is_safe_path(&address.folder) {
+        return Err(bad());
+    }
+    Ok(address)
+}
+
 /// One plain name: no separators, nothing hidden, nothing Windows reads
 /// differently.
 pub fn is_plain_name(name: &str) -> bool {
@@ -191,6 +249,37 @@ impl Repository {
             }
         }
         Ok(found)
+    }
+
+    /// Folders at or below `folder` that hold a `SKILL.md`, and whether they
+    /// also hold a file `signature`.
+    pub fn skills(&self, folder: &str, signature: &str) -> Result<Vec<(String, bool)>> {
+        let paths: Vec<String> = self.list(folder)?.into_iter().map(|f| f.2).collect();
+        let join = |a: &str, b: &str| match (a, b) {
+            ("", x) | (x, "") => x.to_owned(),
+            _ => format!("{a}/{b}"),
+        };
+        let mut found: Vec<(String, bool)> = paths
+            .iter()
+            .filter_map(|p| match p.rsplit_once('/') {
+                Some((dir, "SKILL.md")) => Some(dir),
+                None if p == "SKILL.md" => Some(""),
+                _ => None,
+            })
+            .filter(|dir| dir.is_empty() || is_safe_path(dir))
+            .map(|dir| (join(folder, dir), paths.contains(&join(dir, signature))))
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+
+    /// The page where a browser shows `folder` at this exact commit, on hosts
+    /// where that address is known.
+    pub fn page(&self, folder: &str) -> Option<String> {
+        self.url
+            .starts_with("https://github.com/")
+            .then(|| format!("{}/tree/{}/{folder}", self.url, self.commit))
+            .map(|page| page.trim_end_matches('/').to_owned())
     }
 
     /// Names of the folders right below `folder` that hold a file `signature`.
@@ -348,6 +437,37 @@ pub fn write_folder(dir: &Path, files: &[RemoteFile]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_copied_from_a_browser_are_understood() {
+        let parse = |t: &str| parse_address(t).map(|a| (a.url, a.branch, a.folder)).ok();
+        let repo = "https://github.com/acme/skills";
+        let plain = Some((repo.to_owned(), None, String::new()));
+        let folder = |f: &str| Some((repo.to_owned(), Some("main".to_owned()), f.to_owned()));
+        for (text, wanted) in [
+            (repo.to_owned(), plain.clone()),
+            (format!("{repo}/"), plain.clone()),
+            (format!("{repo}.git"), plain.clone()),
+            (
+                "https://www.github.com/acme/skills?tab=readme#x".into(),
+                plain,
+            ),
+            (format!("{repo}/tree/main"), folder("")),
+            (format!("{repo}/tree/main/a/pdf/"), folder("a/pdf")),
+            (format!("{repo}/blob/main/a/pdf/SKILL.md"), folder("a/pdf")),
+            (format!("{repo}/blob/main/README.md"), None),
+            (format!("{repo}/tree/main/../x"), None),
+            (format!("{repo}/issues"), None),
+            ("https://github.com/acme".into(), None),
+            ("http://github.com/acme/skills".into(), None),
+            (
+                "ssh://git@host/x.git".into(),
+                Some(("ssh://git@host/x.git".to_owned(), None, String::new())),
+            ),
+        ] {
+            assert_eq!(parse(&text), wanted, "{text}");
+        }
+    }
 
     #[test]
     fn only_plain_addresses_and_paths_are_accepted() {

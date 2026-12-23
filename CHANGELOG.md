@@ -15,6 +15,20 @@
   installs it for your agents after you confirm. Only that exact version becomes TRUSTED. With
   `search`, `update`, `list` and `remove`, and `--plan` to look first. The list of publishers is
   compiled in (`catalog/`), with NVIDIA to start. Needs a build with `oms` or `sigstore`.
+- **`heim add <address>`**: installs a skill nobody signed, from any Git repository. It shows what
+  can run, what the scan flagged and a link to the exact files, and after you confirm signs the
+  whole folder with your own key. `update` and `remove` revoke the signatures of the version that
+  goes, so it cannot be put back. Works in every build. `heim search <address>` lists what is there.
+- **`heim scan --global`**: scans what the agents on this machine load by themselves (instructions,
+  skills, commands, subagents, plugins, memory), with `--root <dir>` for projects, and lists what
+  has a broken signature, looks suspicious or was never signed. Hooks, MCP servers and other commands
+  in settings are listed one by one, without tokens, and code in plugins and skills is checked for a
+  few unmistakable commands.
+- **Far fewer false alarms** in `scan` and `review`: on 5,270 public skill files not used to write the
+  rules, `high-risk` went from 8.7 to 1.0 percent and `review` from 35.8 to 10.8 percent. The JSON of
+  `scan` no longer has `strong`, and each file has a `kind`.
+- A native signature can cover 512 files instead of 64. Covered files are read only when the
+  signature itself is genuine. `scan` shows installed skills as `verify` sees them.
 - The default build has no new dependencies, and native commands and their JSON are unchanged.
   Details and limits in `docs/FORMATS.md`.
 - **Optional anchor** (#4): a root-owned file (`/etc/heimdall/anchor`, on Windows
