@@ -1613,6 +1613,7 @@ fn cmd_install(
         print_install_results(&results);
         // One confirmation and one passphrase for every skill that needs a signature.
         offer_skill_signatures(store, &skills);
+        approve::print_next(store, false);
     }
     Ok(0)
 }
@@ -1939,7 +1940,9 @@ fn cmd_setup(store: &TrustStore, selector: &str, plan_only: bool, json: bool) ->
     }
     if plan.nothing_to_do() {
         println!("\nNothing to do.");
-        return cmd_status(store, false);
+        let code = cmd_status(store, false);
+        approve::print_next(store, true);
+        return code;
     }
     if !confirm(
         "\nThe passphrase protects your signing key: type it only here, never into a chat with an AI.",
@@ -2020,7 +2023,9 @@ fn cmd_setup(store: &TrustStore, selector: &str, plan_only: bool, json: bool) ->
         return Err(e);
     }
     println!("\nDone. Current state:\n");
-    cmd_status(store, false)
+    let code = cmd_status(store, false);
+    approve::print_next(store, true);
+    code
 }
 
 /// The agent still holds the policy or the skill written under the old name.
@@ -2150,6 +2155,8 @@ fn cmd_uninstall(store: &TrustStore, agent: String, purge_all: bool, json: bool)
             println!(
                 "Trust store and private key deleted. Remove the program the way you installed it (`npm uninstall -g @atcapital/heim`, `cargo uninstall heimdall`)."
             );
+        } else {
+            approve::print_next(store, false);
         }
     }
     Ok(0)

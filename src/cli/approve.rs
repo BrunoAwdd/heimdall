@@ -221,6 +221,48 @@ pub(super) fn diff(store: &TrustStore) -> Result<u8> {
     finish(since, false)
 }
 
+/// After heim itself wrote into the files of the agents: those are changes too,
+/// and an agent that heim blocks would stop at its next action. It is said and
+/// not approved, because something else may have changed as well.
+pub(super) fn print_next(store: &TrustStore, setup: bool) {
+    // After `uninstall` nobody may be left to be told.
+    let any = blockable(store)
+        .iter()
+        .any(|a| hook_state(store, a).is_some());
+    if !setup && !any {
+        return;
+    }
+    let trust = skills::trust_of(store).ok();
+    match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>)) {
+        Since::Nothing if setup => println!(
+            "\nNext, if you want it:\n  \
+             heim approve   look at what your agents load now; heim tells you when any of it changes\n  \
+             heim config    your settings, such as stopping an agent until you have looked at a change"
+        ),
+        Since::Nothing => {}
+        Since::Approved { changes, .. } => {
+            let n = changes.iter().filter(|c| c.counts()).count();
+            if n == 0 {
+                return;
+            }
+            println!(
+                "\nNow run `heim approve`: {n} file(s) that your agents load are not as you approved them. Those that heim itself has just written count too."
+            );
+            let blocked: Vec<&str> = blockable(store)
+                .into_iter()
+                .filter(|a| matches!(hook_state(store, a), Some("blocks" | "enforced")))
+                .collect();
+            if !blocked.is_empty() {
+                println!(
+                    "Until then heim stops every action of {}.",
+                    blocked.join(", ")
+                );
+            }
+        }
+        Since::Broken(e) => println!("\nCANNOT TELL WHAT CHANGED: {e}"),
+    }
+}
+
 pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<u8> {
     let trust = skills::trust_of(store).ok();
     let trust = trust.as_ref().map(|t| t as &TrustOf<'_>);

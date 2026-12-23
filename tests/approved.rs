@@ -426,3 +426,19 @@ fn the_settings_are_shown_but_only_a_person_changes_them() {
     }
     assert!(!env.home.join(".claude/settings.json").exists());
 }
+
+#[test]
+fn what_heim_writes_itself_has_to_be_approved_too_and_it_says_so() {
+    let env = Env::new();
+    put(&env, ".claude/CLAUDE.md", "Be brief.\n");
+    let claude = heimdall::hook::Host::of("claude").unwrap();
+    let hooks = heimdall::hook::set(claude, "", "/bin/heim", true).unwrap();
+    put(&env, ".claude/settings.json", &hooks);
+    approve(&env);
+    let o = heim(&env, &["install", "--agent", "claude"]);
+    assert_eq!(code(&o), 0);
+    assert!(out(&o).contains("Now run `heim approve`"), "{}", out(&o));
+    // Nobody is left to be told.
+    let o = heim(&env, &["uninstall"]);
+    assert!(!out(&o).contains("heim approve"), "{}", out(&o));
+}

@@ -61,6 +61,7 @@ of the most severe problem. `--json` works on every command.
 
 - `Health: degraded`, `UNSIGNED` or `outdated` after an update is fixed by running `heim setup` again,
   not by editing files by hand. It resumes where it stopped, and `heim setup --plan` shows what it would do.
+- If you use `heim approve`, run it once more after such a `heim setup`: the policy it writes is a change too. It tells you when that is needed.
 - `setup` never "blesses" a trust store that no longer matches its signed manifest, because that is what
   tampering looks like. It stops and says why.
 - Every agent file it edits gets a `<file>.heimdall-bak` copy the first time.
