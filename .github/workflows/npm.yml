@@ -1,0 +1,31 @@
+# Publishes the npm packages of a release once a person published it. Off until
+# the repository variable NPM_PUBLISH is `true` (docs/RELEASING.md). It uses no
+# token: npm trusts this workflow by name.
+name: npm
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.tgz' --pattern SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+      - run: sha256sum --check --ignore-missing SHA256SUMS
+      # The programs first: the main package needs them.
+      - run: |
+          for file in ./atcapital-heim-[a-z]*.tgz ./atcapital-heim-[0-9]*.tgz; do
+            npm publish "$file" --access public
+          done

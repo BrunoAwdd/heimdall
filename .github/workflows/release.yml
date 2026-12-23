@@ -1,0 +1,97 @@
+# Builds the programs and the npm packages. A tag `v1.2.3` also makes a draft
+# release with them; publishing it is up to a person (docs/RELEASING.md).
+name: release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "release/**", "Cargo.lock"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version of the program
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable && rustup target add "$TARGET"
+      - run: cargo build --release --locked --features sigstore --target "$TARGET"
+        env:
+          # No Visual C++ runtime to install on Windows.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      - name: Collect
+        run: |
+          mkdir -p "programs/$TARGET"
+          cp "target/$TARGET/release/heim$([ "$RUNNER_OS" = Windows ] && echo .exe)" LICENSE "programs/$TARGET/"
+          python3 release/notices.py "$TARGET" > "programs/$TARGET/THIRD-PARTY-NOTICES.txt"
+          # Apple's chips also run the program for Intel, when Rosetta is there.
+          "programs/$TARGET/heim" --version || [ "$TARGET" = x86_64-apple-darwin ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: programs/${{ matrix.target }}
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: programs
+      - run: bash release/package.sh programs dist
+      - name: Install the npm packages as a user would
+        run: |
+          npm install --global --ignore-scripts --prefix "$RUNNER_TEMP/npm" ./dist/atcapital-heim-linux-x64-*.tgz ./dist/atcapital-heim-[0-9]*.tgz
+          "$RUNNER_TEMP/npm/bin/heim" --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # Lets anyone check that this workflow built a file:
+      # gh attestation verify <file> --repo BrunoAwdd/heimdall
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "heim $GITHUB_REF_NAME" --notes "See CHANGELOG.md for what is new." dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}

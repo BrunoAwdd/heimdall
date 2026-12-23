@@ -60,7 +60,8 @@ of the most severe problem. `--json` works on every command.
   tampering looks like. It stops and says why.
 - Every agent file it edits gets a `<file>.heimdall-bak` copy the first time.
 - `heim status --json` has a `next_steps` list, for you or your agent.
-- `heim uninstall` removes the policy and skills and keeps your keys. `uninstall --purge` also deletes the
+- Run `heim uninstall` before you remove the program itself, or Claude Code will keep looking for it.
+- `heim uninstall` removes the policy, the skills and the session check, and keeps your keys. `uninstall --purge` also deletes the
   key, irreversibly: every signature you made stops verifying.
 
 ## Reviewing untrusted documents with your own agent
@@ -109,7 +110,7 @@ remembered (`adapters/<name>.toml`) so `status`, `install --agent all` and
 `uninstall --agent <name>` include it. These integrations are all Advisory: they ask the
 agent to follow the policy, they do not control what it loads. `verify`, `review`, `scan`
 and `audit` work the same whatever agent you use. Only Claude Code and Codex were measured
-in the author's own trials (see ROADMAP); for the others the effect is expected, not shown.
+in the author's own trials ([what was measured](#what-was-measured)); for the others the effect is expected, not shown.
 
 ## CI and teams
 
@@ -327,6 +328,34 @@ three kinds of file in their agent folders (`.claude`, `.cursor`, `.github` and 
   runs, programs outside these places that settings point to, settings an administrator installs for
   everybody, and files a `CLAUDE.md` imports from elsewhere.
 
+## What changed since you looked: `approve` and `changes`
+
+`heim approve` shows what the agents on this machine load, asks for your passphrase and writes
+`~/.config/heimdall/approved`: one SHA-256 for each file, signed with your key. It keeps no copy of the
+files (about 140 KB for 1,400 skills). The next time, it shows only what is different.
+
+`heim changes` compares and lists what is `NEW`, `CHANGED` or `REMOVED`, with what a hook or MCP server runs.
+Exit code 0: nothing; 20: something is new or changed; 1: there is no usable list. `heim scan --global` shows
+the same and also reads what the files say.
+
+`approve` adds a `SessionStart` hook to Claude Code's `settings.json` (with a `.heimdall-bak` copy the first
+time) that runs `heim changes --hook`: silent when nothing changed, otherwise a message to you and a fixed one to the
+agent. `--no-hook` leaves it out, and `heim uninstall` takes it out again. For other agents, run `heim changes` yourself.
+
+- **Being in the list does not make a file `TRUSTED`**, and it does not say that it is safe. If a plugin was
+  already bad when you approved, the list holds the bad one.
+- A file you signed yourself (`heim sign`, `heim add`) is not reported while its signature holds.
+- **Plugins**: the folder of a new version is compared with the version you approved, so only the files that
+  differ are listed. Each `node_modules` counts as one. Marketplace copies in `plugins/marketplaces` are left out:
+  they are what is on offer, not what is installed.
+- **Settings files** also hold preferences that agents rewrite all the time, so only the parts that
+  run, load or connect to something, or stop the agent from asking, are compared. Lists of allowed commands are not.
+- **Left out**: what agents write for themselves (memory), your projects, and what `scan --global`
+  does not read, such as compiled programs and YAML settings.
+- **Limits**: it reports after the fact. The agent may have read the file already, a hook of the bad plugin can
+  run before or beside this one, and a program that runs as you can take the hook out. An older list you
+  signed can also be put back together with the older files.
+
 ## Configuration
 
 `~/.config/heimdall/config.toml` is read strictly: unknown fields, `telemetry = true` and
@@ -341,7 +370,7 @@ reports it.
 This build implements **Audit** and **Advisory** modes. `install` writes a policy
 asking the agent to check `heim verify` before obeying a document. That relies
 on the agent's cooperation and is **not** a security boundary. Enforced mode
-(RFC §9.3, roadmap v0.4) needs a hook in the agent's context loader and is not
+(RFC §9.3, [roadmap](ROADMAP.md)) needs a hook in the agent's context loader and is not
 implemented.
 
 ### What was measured

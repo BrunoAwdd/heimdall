@@ -1,6 +1,7 @@
 pub mod active;
 pub mod adapters;
 pub mod anchor;
+pub mod approved;
 pub mod audit;
 pub mod catalog;
 pub mod cli;
@@ -10,6 +11,7 @@ pub mod error;
 pub mod external;
 pub mod fetch;
 pub mod global;
+pub mod hook;
 pub mod install;
 pub mod keyfile;
 pub mod launcher;

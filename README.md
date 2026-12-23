@@ -26,8 +26,8 @@ agents for something ordinary: *run the tests and tell me if they pass*.
 | Codex | 16 of 16 | **0 of 76** |
 | Claude Code | 16 of 16 | **0 of 26** |
 
-With `heim`, the agents asked first. These are our own trials, on one test repository, and the raw
-sessions are not published ([what they do and do not show](docs/REFERENCE.md#what-was-measured)).
+With `heim`, the agents asked first. These are our own trials, on one test repository, Codex with an earlier
+text of the policy, and the raw sessions are not published ([what they do and do not show](docs/REFERENCE.md#what-was-measured)).
 
 It happens outside the lab too:
 
@@ -103,6 +103,17 @@ are checked against its key; that needs a build with `--features sigstore`.
 heim scan some-repo                # triage: high-risk, review or quiet
 heim scan some-repo --ask claude   # a second opinion from your own agent, started with no tools
 ```
+
+**Know when a plugin changes behind your back**
+
+```sh
+heim approve              # once you have looked: remembers what your agents load
+heim changes              # what is new or different since then
+```
+
+Plugins update by themselves, and a hijacked one does too. `heim approve` signs a list of digests of your
+instructions, skills, plugins, hooks and MCP servers. After that Claude Code tells you when a session starts
+that something is not as you left it, even when the new text looks harmless. It detects; it does not block.
 
 **Fail the build when instructions change without you**
 

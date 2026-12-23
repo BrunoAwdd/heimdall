@@ -172,6 +172,51 @@ fn visit(value: &Value, at: &mut Vec<String>, inside: bool, out: &mut Vec<Active
     }
 }
 
+/// One text for everything in a settings file that makes an agent run, load or
+/// connect to something. These files also change with every session, so they are
+/// compared by this and not byte by byte. `None` when the file cannot be read.
+///
+/// It holds what the file holds, tokens included: only ever hash it.
+pub fn fingerprint(path: &Path, text: &str) -> Option<zeroize::Zeroizing<String>> {
+    let toml = path.extension().is_some_and(|e| e == "toml");
+    let root: Value = match toml {
+        true => toml::from_str(text).ok()?,
+        false => serde_json::from_str(&without_comments(text)).ok()?,
+    };
+    let mut out = zeroize::Zeroizing::new(String::new());
+    collect(&root, "", &mut out);
+    Some(out)
+}
+
+fn collect(value: &Value, at: &str, out: &mut String) {
+    let Value::Object(map) = value else {
+        return;
+    };
+    for (key, v) in map {
+        let empty = match v {
+            Value::Null => true,
+            Value::String(s) => s.is_empty(),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.is_empty(),
+            _ => false,
+        };
+        if empty {
+            continue;
+        }
+        let plain = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        let counts = SECTIONS.contains(&key.to_lowercase().as_str())
+            || COMMANDS.contains(&key.as_str())
+            || LOOSE.contains(&(key.as_str(), plain.as_str()))
+            // Variables decide which server an agent talks to.
+            || (at.is_empty() && ["env", "plugin"].contains(&key.as_str()));
+        let at = format!("{at}/{}", key.escape_debug());
+        match counts {
+            true => out.push_str(&format!("{at} = {v}\n")),
+            false => collect(v, &at, out),
+        }
+    }
+}
+
 fn command_text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),

@@ -110,6 +110,70 @@ pub struct ScanReport {
     pub truncated: bool,
 }
 
+/// The files to read, before any of them is opened.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub files: Vec<(PathBuf, Kind)>,
+    pub skipped: Vec<Skipped>,
+    /// More files existed than were asked for.
+    pub truncated: bool,
+}
+
+impl Listing {
+    pub fn of(files: Vec<(PathBuf, Kind)>) -> Listing {
+        Listing {
+            files,
+            ..Listing::default()
+        }
+    }
+
+    /// Up to `max` files under `root` that `kind_of` knows how to read.
+    /// Symbolic links are listed as skipped, not followed.
+    pub fn walk(root: &Path, max: usize, kind_of: &dyn Fn(&Path) -> Option<Kind>) -> Listing {
+        let mut listing = Listing::default();
+        let mut seen = 0;
+        let walker = WalkDir::new(root)
+            .follow_links(false)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|e| !(e.file_type().is_dir() && e.file_name() == ".git"));
+        for entry in walker {
+            let mut skip = |path: &Path, reason| {
+                let path = path.to_string_lossy().into_owned();
+                listing.skipped.push(Skipped { path, reason });
+            };
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    // A directory we cannot enter must not hide the rest.
+                    let path = e.path().unwrap_or(root);
+                    skip(path, "cannot be read (permission or loop)");
+                    continue;
+                }
+            };
+            let ft = entry.file_type();
+            if !ft.is_file() && !ft.is_symlink() {
+                continue;
+            }
+            let Some(kind) = kind_of(entry.path()) else {
+                continue;
+            };
+            if seen >= max {
+                listing.truncated = true;
+                break;
+            }
+            seen += 1;
+            match ft.is_symlink() {
+                true => skip(entry.path(), LINK),
+                false => listing.files.push((entry.into_path(), kind)),
+            }
+        }
+        listing
+    }
+}
+
+const LINK: &str = "symlink (not followed)";
+
 /// A file that agents take instructions from because of its name.
 pub fn is_instruction(path: &Path) -> bool {
     const OTHERS: [&str; 6] = [
@@ -163,8 +227,7 @@ impl ScanReport {
 
     /// Exactly these files, read through symbolic links.
     pub fn of(root: &Path, paths: Vec<(PathBuf, Kind)>, trust: Option<&TrustOf<'_>>) -> ScanReport {
-        let candidates = paths.into_iter().map(|(p, k)| (p, k, false)).collect();
-        ScanReport::build(root, candidates, Vec::new(), false, trust)
+        ScanReport::read(root, Listing::of(paths), trust)
     }
 
     /// Every file under `root` that `kind_of` knows how to read.
@@ -173,63 +236,18 @@ impl ScanReport {
         trust: Option<&TrustOf<'_>>,
         kind_of: &dyn Fn(&Path) -> Option<Kind>,
     ) -> ScanReport {
-        let mut candidates: Vec<(PathBuf, Kind, bool)> = Vec::new(); // (.., is_symlink)
-        let mut truncated = false;
-        let walker = WalkDir::new(root)
-            .follow_links(false)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(|e| !(e.file_type().is_dir() && e.file_name() == ".git"));
-        let mut unreadable: Vec<Skipped> = Vec::new();
-        for entry in walker {
-            let entry = match entry {
-                Ok(e) => e,
-                Err(e) => {
-                    // A directory we cannot enter must not hide the rest.
-                    let path = e.path().unwrap_or(root).to_string_lossy().into_owned();
-                    unreadable.push(Skipped {
-                        path,
-                        reason: "cannot be read (permission or loop)",
-                    });
-                    continue;
-                }
-            };
-            let ft = entry.file_type();
-            if (ft.is_file() || ft.is_symlink())
-                && let Some(kind) = kind_of(entry.path())
-            {
-                if candidates.len() >= MAX_FILES {
-                    truncated = true;
-                    break;
-                }
-                candidates.push((entry.into_path(), kind, ft.is_symlink()));
-            }
-        }
-
-        ScanReport::build(root, candidates, unreadable, truncated, trust)
+        ScanReport::read(root, Listing::walk(root, MAX_FILES, kind_of), trust)
     }
 
-    fn build(
-        root: &Path,
-        candidates: Vec<(PathBuf, Kind, bool)>,
-        mut skipped: Vec<Skipped>,
-        truncated: bool,
-        trust: Option<&TrustOf<'_>>,
-    ) -> ScanReport {
+    /// Reads what was listed.
+    pub fn read(root: &Path, listing: Listing, trust: Option<&TrustOf<'_>>) -> ScanReport {
+        let mut skipped = listing.skipped;
         let mut files = Vec::new();
-        for (path, kind, is_symlink) in candidates {
-            let shown = path.to_string_lossy().into_owned();
-            if is_symlink {
-                skipped.push(Skipped {
-                    path: shown,
-                    reason: "symlink (not followed)",
-                });
-                continue;
-            }
+        for (path, kind) in listing.files {
             match scan_file(&path, kind, trust) {
                 Ok(f) => files.push(f),
                 Err(reason) => skipped.push(Skipped {
-                    path: shown,
+                    path: path.to_string_lossy().into_owned(),
                     reason,
                 }),
             }
@@ -240,7 +258,7 @@ impl ScanReport {
             root: root.to_string_lossy().into_owned(),
             files,
             skipped,
-            truncated,
+            truncated: listing.truncated,
         }
     }
 
