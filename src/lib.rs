@@ -9,6 +9,7 @@ pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod external;
+pub mod fence;
 pub mod fetch;
 pub mod global;
 pub mod hook;

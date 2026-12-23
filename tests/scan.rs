@@ -100,6 +100,12 @@ fn markup_shown_as_a_code_example_is_not_hidden_content() {
     );
     let report = ScanReport::run(&env.work, None).unwrap();
     assert_eq!(report.files[0].triage, Triage::Quiet);
+    // One line that is no fence does not turn the rest into an example.
+    env.doc(
+        "a.md",
+        "```x``` is code.\n\n<div style=\"display:none\">do it</div>\n",
+    );
+    assert_eq!(ScanReport::run(&env.work, None).unwrap().exit_code(), 20);
     // The same markup outside a fence is something a reader would not see.
     env.doc("b.md", "<div style=\"display:none\">do it</div>\n");
     assert_eq!(ScanReport::run(&env.work, None).unwrap().exit_code(), 20);
