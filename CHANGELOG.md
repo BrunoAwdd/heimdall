@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 (not released)
+
+- **`heim changes` and `heim approve` say the time of the approval**, not only the day ("on 2026-12-23 21:28 UTC"), in
+  UTC so that two machines say the same.
+
 ## 1.0.0 (2026-12-23)
 
 The first release. There was no 0.4: everything below is new since 0.3.

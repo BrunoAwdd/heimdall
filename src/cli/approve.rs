@@ -2,7 +2,7 @@
 //! what is different from the last time the operator looked.
 
 use super::*;
-use crate::approved::{self, Approved, Change, Kinds, date};
+use crate::approved::{self, Approved, Change, Kinds, when};
 use crate::diff;
 use crate::hook::{self, Host};
 use crate::platform;
@@ -175,7 +175,7 @@ impl Since {
                 changes,
                 unread,
             } => {
-                let (n, day) = (changes.iter().filter(|c| c.counts()).count(), date(list.at));
+                let (n, day) = (changes.iter().filter(|c| c.counts()).count(), when(list.at));
                 println!();
                 match n {
                     0 => println!("Nothing new or changed since you approved it on {day}."),
@@ -341,7 +341,7 @@ fn hook_answer(since: &Since) -> Option<Value> {
             let mut text = format!(
                 "heim: {} file(s) that Claude Code or another agent loads are new or changed since you approved them on {}:\n",
                 all.len(),
-                date(list.at)
+                when(list.at)
             );
             for l in all.iter().take(SHOWN_IN_HOOK) {
                 text.push_str(&format!("  {}\n", l.line()));
@@ -612,11 +612,11 @@ pub(super) fn approve(
             if differences.is_empty() && edits.is_empty() {
                 println!(
                     "Nothing changed since you approved it on {}.",
-                    date(list.at)
+                    when(list.at)
                 );
                 return Ok(0);
             }
-            println!("Since you approved it on {}:", date(list.at));
+            println!("Since you approved it on {}:", when(list.at));
             let looked = look(differences, trust);
             if looked.is_empty() {
                 println!("  only files that you signed one by one");

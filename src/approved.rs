@@ -530,9 +530,23 @@ pub fn date(unix: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// `2026-12-23 14:05 UTC`: the day and the minute, always in UTC so that two
+/// machines in two places say the same.
+pub fn when(unix: u64) -> String {
+    let minute = unix % 86_400 / 60;
+    format!("{} {:02}:{:02} UTC", date(unix), minute / 60, minute % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_is_in_utc_and_to_the_minute() {
+        assert_eq!(when(0), "1970-01-01 00:00 UTC");
+        assert_eq!(when(1_798_761_599), "2026-12-31 23:59 UTC");
+        assert_eq!(when(1_798_761_600), "2027-01-01 00:00 UTC");
+    }
 
     #[test]
     fn dates() {
