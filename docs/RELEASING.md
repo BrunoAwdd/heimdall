@@ -5,7 +5,7 @@ A tag builds everything and stops at a draft. A person looks at it and publishes
 ## Every release
 
 1. Set the version in `Cargo.toml`, run `cargo check`, and name the version in `CHANGELOG.md`.
-2. After that is on `main` and its CI passed:
+2. After that is on `main` and its CI passed (to see macOS before the tag, start the `ci` workflow by hand):
 
    ```sh
    git switch main && git pull
