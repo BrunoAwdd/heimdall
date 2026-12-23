@@ -9,8 +9,9 @@ The first release will be **1.0**. There is no 0.4.
 
 The code is there. What is missing is to see it work in real agents:
 
-- [ ] Try `heim approve --block` ([eval/block.py](../eval/README.md)) in Claude Code and Codex, and in Gemini CLI, Qwen Code, Grok Build and OpenCode where
-      possible. Today it follows their documentation. An agent in which it was not tried will be named in the release.
+- [x] See `heim approve --block` stop [Claude Code and Codex](REFERENCE.md#stop-the-agent-approve---block).
+- [ ] The same in Gemini CLI, Qwen Code, Grok Build and OpenCode, where possible. 1.0 does not wait for it, and the release names
+      those in which it was not tried.
 - [x] Measure Codex again with the current text of the policy ([what was measured](REFERENCE.md#what-was-measured)).
 - [ ] Run the [new attacks](../eval/README.md) with Claude Code and Codex, and write down the results.
 - [ ] A first weekly run of the [fuzz targets](../fuzz/README.md) without findings.

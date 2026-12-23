@@ -5,8 +5,8 @@
 Not released yet. There was no 0.4 release: everything below is new since 0.3.
 
 - **`heim approve --block`**: while something the agent loads is not as you approved it, every action it tries is
-  stopped, until you approve again. For Claude Code, Codex, Gemini CLI, Qwen Code, Grok Build and OpenCode, with what each of them
-  [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed
+  stopped, until you approve again. For Claude Code and Codex, where it was seen to work, and for Gemini CLI, Qwen Code, Grok Build and
+  OpenCode, where it was not tried yet. The reference says what each of them [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed
   settings of an administrator, `enforced`.
   It is optional and off by default. `--block=claude` is for one agent, and `--no-block` turns it off without approving
   what changed.
