@@ -15,8 +15,10 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Both on a Mac with an Intel chip: GitHub often has none with an
+          # Apple chip free, and cancels the job after 15 minutes.
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-apple-darwin, os: macos-15-intel }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     defaults:
@@ -35,7 +37,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
       - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable && rustup target add "$TARGET"
       # Changes are not tested on macOS (ci.yml), so a release is.
-      - if: matrix.target == 'aarch64-apple-darwin'
+      - if: matrix.target == 'x86_64-apple-darwin'
         run: cargo test --locked --no-fail-fast --features sigstore
       - run: cargo build --release --locked --features sigstore --target "$TARGET"
         env:
@@ -46,8 +48,14 @@ jobs:
           mkdir -p "programs/$TARGET"
           cp "target/$TARGET/release/heim$([ "$RUNNER_OS" = Windows ] && echo .exe)" LICENSE "programs/$TARGET/"
           python3 release/notices.py "$TARGET" > "programs/$TARGET/THIRD-PARTY-NOTICES.txt"
-          # Apple's chips also run the program for Intel, when Rosetta is there.
-          "programs/$TARGET/heim" --version || [ "$TARGET" = x86_64-apple-darwin ]
+          if [ "$TARGET" = aarch64-apple-darwin ]; then
+            # An Intel chip cannot start it. An Apple chip starts nothing that
+            # is not signed; the linker does that, without an identity.
+            test "$(lipo -archs "programs/$TARGET/heim")" = arm64
+            codesign --verify --strict --verbose "programs/$TARGET/heim"
+          else
+            "programs/$TARGET/heim" --version
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
