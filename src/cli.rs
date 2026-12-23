@@ -1231,7 +1231,7 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                     (st, trust)
                 }
             };
-            json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust })
+            json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust, "legacy": has_legacy(a) })
         })
         .collect();
     let anchor = if initialized {
@@ -1273,6 +1273,11 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
             }
             for a in &agents {
                 let name = a["agent"].as_str().unwrap_or("?");
+                if a["legacy"].as_bool() == Some(true) {
+                    degraded.push(format!(
+                        "{name}: the policy or skill of the old name (MDTrust) is still installed"
+                    ));
+                }
                 if matches!(a["policy"].as_str(), Some("outdated" | "error")) {
                     degraded.push(format!(
                         "{name}: the installed policy is outdated or unreadable"
@@ -1319,6 +1324,7 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
         } else {
             let unsealed = !store.paths.manifest().exists();
             let setup_fixes = unsealed
+                || agents.iter().any(|a| a["legacy"].as_bool() == Some(true))
                 || key_protection(store).starts_with("PLAINTEXT")
                 || agents.iter().any(|a| {
                     matches!(a["policy"].as_str(), Some("outdated"))
@@ -1645,6 +1651,8 @@ struct SetupPlan {
     blockers: Vec<String>,
     /// Skills that will need a signature (so a passphrase).
     to_sign: usize,
+    /// Agents that still carry the policy or skill of the old name (MDTrust).
+    legacy: Vec<Agent>,
 }
 
 impl SetupPlan {
@@ -1668,6 +1676,7 @@ fn setup_plan(store: &TrustStore, selector: &str) -> Result<SetupPlan> {
         steps: Vec::new(),
         blockers: Vec::new(),
         to_sign: 0,
+        legacy: Vec::new(),
     };
     let p = &store.paths;
     let initialized = store.is_initialized();
@@ -1740,6 +1749,16 @@ fn setup_plan(store: &TrustStore, selector: &str) -> Result<SetupPlan> {
         Err(e) => plan.blockers.push(format!(
             "{e}. Name an agent with `heim setup --agent <name>`, or register another with `heim install --file <file> --name <name>`"
         )),
+    }
+    plan.legacy = adapters::resolve(p)
+        .into_iter()
+        .filter(has_legacy)
+        .collect();
+    if !plan.legacy.is_empty() {
+        plan.steps.push(format!(
+            "remove the old MDTrust policy and skill that the rename left behind, for: {}. The old `mdtrust` command no longer exists, so those instructions point at nothing and only add noise; the rest of each file is kept and a `.heimdall-bak` copy is saved",
+            plan.legacy.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+        ));
     }
     let mut changing: Vec<String> = Vec::new();
     for a in &plan.agents {
@@ -1864,6 +1883,10 @@ fn cmd_setup(store: &TrustStore, selector: &str, plan_only: bool, json: bool) ->
             log_event(store, "store-seal", json!({ "sequence": sequence }));
             println!("Trust store sealed (sequence {sequence}).");
         }
+        for a in &plan.legacy {
+            remove_legacy_of(a)?;
+            println!("old MDTrust policy and skill removed for {}", a.name);
+        }
         let (results, skills) = install_agents(store, &plan.agents)?;
         print_install_results(&results);
         let unsigned: Vec<&PathBuf> = skills
@@ -1896,6 +1919,19 @@ fn cmd_setup(store: &TrustStore, selector: &str, plan_only: bool, json: bool) ->
     }
     println!("\nDone. Current state:\n");
     cmd_status(store, false)
+}
+
+/// The agent still holds the policy or the skill written under the old name.
+fn has_legacy(a: &Agent) -> bool {
+    policy::has_legacy_block(&a.target) || a.skill.as_deref().is_some_and(skill::has_legacy)
+}
+
+fn remove_legacy_of(a: &Agent) -> Result<()> {
+    policy::remove_legacy_block(&a.target)?;
+    if let Some(s) = &a.skill {
+        skill::remove_legacy(s)?;
+    }
+    Ok(())
 }
 
 fn print_setup_plan(plan: &SetupPlan) {
@@ -1964,6 +2000,8 @@ fn cmd_uninstall(store: &TrustStore, agent: String, purge_all: bool, json: bool)
     for adapter in adapters::select(&store.paths, &agent)? {
         let target = adapter.target.clone();
         let outcome = policy::uninstall(&target)?;
+        // Leftovers of the old name go too, so nothing of ours stays behind.
+        remove_legacy_of(&adapter)?;
         let record = store
             .paths
             .adapters_dir()

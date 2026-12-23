@@ -13,6 +13,9 @@ use crate::policy::Outcome;
 use crate::signature::sig_path;
 use crate::trust_store::write_atomic;
 
+/// What the skill carried under the old name.
+const LEGACY_MARKER: &str = "<!-- mdtrust-managed v1 -->";
+
 pub const MARKER: &str = "<!-- heimdall-managed v1 -->";
 
 pub const CONTENT: &str = "\
@@ -166,4 +169,46 @@ pub fn uninstall(path: &Path) -> Result<Outcome> {
             Ok(Outcome::Removed)
         }
     }
+}
+
+/// Where the skill of the old name sits, next to this one
+/// (`<skills>/heimdall/SKILL.md` -> `<skills>/mdtrust/SKILL.md`).
+pub fn legacy_path(path: &Path) -> Option<std::path::PathBuf> {
+    let dir = path.parent()?;
+    if dir.file_name()? != "heimdall" {
+        return None;
+    }
+    Some(dir.parent()?.join("mdtrust").join("SKILL.md"))
+}
+
+/// True if a skill written under the old name is still there.
+pub fn has_legacy(path: &Path) -> bool {
+    legacy_path(path)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .is_some_and(|t| t.contains(LEGACY_MARKER))
+}
+
+/// Removes the skill of the old name (and its signature), only if it carries
+/// the old marker; anything else under that name is somebody else's.
+pub fn remove_legacy(path: &Path) -> Result<Outcome> {
+    let Some(old) = legacy_path(path) else {
+        return Ok(Outcome::NotInstalled);
+    };
+    match fs::read_to_string(&old) {
+        Ok(t) if t.contains(LEGACY_MARKER) => {}
+        Ok(_) => return Ok(Outcome::NotInstalled),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Outcome::NotInstalled),
+        Err(e) => return Err(Error::io(&old, e)),
+    }
+    fs::remove_file(&old).map_err(|e| Error::io(&old, e))?;
+    let sig = sig_path(&old);
+    match fs::remove_file(&sig) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(&sig, e)),
+    }
+    if let Some(dir) = old.parent() {
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(Outcome::Removed)
 }

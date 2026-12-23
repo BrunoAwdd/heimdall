@@ -2,6 +2,12 @@
 
 ## 0.4.0
 
+- **The old name is cleaned up.** After the rename to Heimdall, the policy block and the skill written under the
+  old name (MDTrust) stayed in the agents' files, told agents to run a command that no longer exists, and showed up
+  as `high-risk` in `heim approve` and `scan`. `heim setup` now lists and removes them (the rest of each file is
+  kept, a `.heimdall-bak` copy is saved), `heim uninstall` removes them too, and `heim status` reports them as
+  `degraded` with `heim setup` as the fix. A damaged block (one marker without the other) and a skill that is not
+  ours are left alone.
 - **Programs to download** for Linux, macOS and Windows, built by GitHub Actions with a proof of origin, and the
   npm package `@atcapital/heim`. They include the OMS and Sigstore formats.
 - **`heim approve` and `heim changes`**: remember what the agents on this machine load, as a signed list of
