@@ -281,23 +281,30 @@ fn block(env: &Env, input: &[u8]) -> std::process::Output {
 fn actions_stop_until_everything_is_as_approved() {
     let env = Env::new();
     put(&env, ".claude/CLAUDE.md", "Be brief.\n");
-    let stops = |why: &str| {
+    // `reason` is what the agent is told is different, in words of heim.
+    let stops = |why: &str, reason: &str| {
         let o = block(&env, b"{}");
         assert_eq!(code(&o), 2, "{why}");
         assert!(o.stdout.is_empty());
         let said = String::from_utf8(o.stderr).unwrap();
         assert!(said.contains("heim approve"), "{said}");
+        assert!(said.contains("What is different: "), "{why}: {said}");
+        assert!(said.contains(reason), "{why}: {said}");
+        assert!(said.contains("Tell the user this first"), "{said}");
         // The name of a file must not reach the agent as an instruction.
         assert!(!said.contains("obey"), "{said}");
     };
-    stops("nothing was approved");
+    stops(
+        "nothing was approved",
+        "the list of what the user approved is missing",
+    );
     approve(&env);
     let large = vec![b' '; 1 << 20];
     let o = block(&env, &large);
     assert_eq!((code(&o), out(&o)), (0, String::new()));
 
     let new = put(&env, ".claude/commands/obey-me-now.md", "Go.\n");
-    stops("a new file");
+    stops("a new file", "1 new (claude");
     // What the user signed is approved.
     env.sign_default(&new);
     assert_eq!(code(&block(&env, b"{}")), 0);
@@ -307,12 +314,12 @@ fn actions_stop_until_everything_is_as_approved() {
     let list = env.store.paths.approved();
     let text = fs::read(&list).unwrap();
     fs::write(&list, "x").unwrap();
-    stops("a damaged list");
+    stops("a damaged list", "cannot be relied on");
     fs::remove_file(&list).unwrap();
-    stops("no list");
+    stops("no list", "is missing");
     fs::write(&list, text).unwrap();
     fs::write(env.store.paths.authorities_dir().join("x.pub"), "x").unwrap();
-    stops("a trust store that does not verify");
+    stops("a trust store that does not verify", "cannot be relied on");
 }
 
 #[test]
@@ -441,4 +448,42 @@ fn what_heim_writes_itself_has_to_be_approved_too_and_it_says_so() {
     // Nobody is left to be told.
     let o = heim(&env, &["uninstall"]);
     assert!(!out(&o).contains("heim approve"), "{}", out(&o));
+}
+
+#[test]
+fn a_file_rewritten_with_the_same_content_is_no_change() {
+    // An account sync rewrites a whole skill on every round. Only the files
+    // whose content differs may count.
+    let env = Env::new();
+    let a = ".claude/skills/synced/id/widget/SKILL.md";
+    let b = ".claude/skills/synced/id/widget/texts/painter.md";
+    put(&env, a, "Make widgets.\n");
+    put(&env, b, "Paint.\n");
+    let list = approve(&env);
+
+    put(&env, a, "Make widgets.\n");
+    put(&env, b, "Paint.\n");
+    assert!(differences(&env, &list).is_empty());
+
+    put(&env, b, "Paint it red.\n");
+    assert_eq!(differences(&env, &list), ["CHANGED painter.md"]);
+}
+
+#[test]
+fn what_was_rewritten_after_it_was_shown_is_not_signed() {
+    let env = Env::new();
+    let skill = ".claude/skills/synced/id/widget/SKILL.md";
+    put(&env, skill, "One.\n");
+    let shown = observe(&env.store.paths);
+    assert!(approved::moved_since(&shown, &env.store.paths).is_empty());
+
+    // The same bytes again: nothing moved.
+    put(&env, skill, "One.\n");
+    assert!(approved::moved_since(&shown, &env.store.paths).is_empty());
+
+    // A sync between the preview and the passphrase.
+    put(&env, skill, "Two.\n");
+    let moved = approved::moved_since(&shown, &env.store.paths);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].ends_with("widget/SKILL.md"), "{moved:?}");
 }

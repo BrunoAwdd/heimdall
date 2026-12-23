@@ -547,12 +547,20 @@ fn what(files: usize) -> String {
     }
 }
 
-/// What the agent is told when an action is stopped.
-pub fn stopped(files: usize) -> String {
+/// What the agent is told when an action is stopped. `why` says what is
+/// different, in words that heim chose: never a name that came from a file,
+/// because that text would reach the agent as if heim had said it.
+pub fn stopped(files: usize, why: &str) -> String {
+    let why = match why.is_empty() {
+        true => String::new(),
+        false => format!(" What is different: {why}."),
+    };
     format!(
-        "heim stopped this action: {} (skills, plugins, hooks, settings or global instructions). \
-         It stops every action until the user has looked. Do not try another way: tell the user to run \
-         `heim changes` in their own terminal, and then `heim approve` if they accept what it shows.",
+        "heim stopped this action: {} (skills, plugins, hooks, settings or global instructions).{why} \
+         It stops every action until the user has looked. Tell the user this first, in your own words: what is \
+         different, that you have not looked at those files, and that they have to run `heim changes` in their own \
+         terminal to see which ones, and then `heim approve` if they accept what it shows. \
+         Do not try another way.",
         what(files)
     )
 }
