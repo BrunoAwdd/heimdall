@@ -408,6 +408,11 @@ Agents also update files of their own. Codex writes the skills it comes with to 
 Codex can stop your agents until you have looked and run `heim approve`. `heim` does not make an exception for that folder, because
 any program that runs as you can write there too.
 
+**Where it was seen to work:** in Claude Code and in Codex 0.179, on Linux (2026-12-23). With a skill nobody had approved, neither
+could run a command or write a file; before it was there and after it was gone, both could. That is one round of three
+sessions for each, with [`eval/block.py`](../eval/README.md). In Gemini CLI, Qwen Code, Grok Build and OpenCode the block follows
+what the vendor documents, and has not been tried yet. Run the same script to see it in yours.
+
 **What it stops:** a skill, plugin or instruction file that changed can still talk to the agent, but the agent cannot act
 on it. In Claude Code, a change that takes the check out of `settings.json` during a session is not loaded either.
 
