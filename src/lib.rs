@@ -23,6 +23,7 @@ pub mod oms;
 pub mod own;
 pub mod platform;
 pub mod policy;
+pub mod project;
 pub mod publisher;
 pub mod references;
 pub mod review;

@@ -19,6 +19,7 @@ use crate::launcher;
 use crate::manifest::Manifest;
 use crate::platform;
 use crate::policy::{self, BlockState, Outcome};
+use crate::project;
 use crate::publisher::{DEFAULT_ROOT_MAX_AGE_DAYS, Method, Publisher, PublisherScope};
 use crate::references::{self, RefStatus};
 use crate::review;
@@ -87,15 +88,21 @@ pub enum Command {
     },
     /// Install the global instruction policy into agent configuration. Most
     /// people want `heim setup` instead.
-    #[command(group(clap::ArgGroup::new("what").required(true).args(["agent", "file"])))]
+    #[command(group(clap::ArgGroup::new("what").required(true).multiple(true).args(["agent", "file", "project"])))]
     Install {
         /// An agent name (claude, codex, opencode, gemini, qwen, grok, or one you
         /// registered), `auto` (only the agents found on this machine) or `all`.
+        /// With --project: cursor, copilot or all.
         #[arg(long)]
         agent: Option<String>,
+        /// Only for the repository in this folder, and for everybody who works
+        /// in it: Cursor and GitHub Copilot, which have no file for all of
+        /// your projects.
+        #[arg(long, value_name = "DIR", conflicts_with = "file")]
+        project: Option<PathBuf>,
         /// Any other agent: the markdown file it reads global instructions from.
         /// Needs --name; the policy block is written into that file.
-        #[arg(long, requires = "name")]
+        #[arg(long, requires = "name", conflicts_with = "agent")]
         file: Option<PathBuf>,
         /// Name to register the --file agent under (a-z, 0-9, `-`).
         #[arg(long, requires = "file")]
@@ -304,6 +311,9 @@ pub enum Command {
         /// An agent name, or `all` (default).
         #[arg(long, default_value = "all")]
         agent: String,
+        /// From the repository in this folder instead (see `install --project`).
+        #[arg(long, value_name = "DIR", conflicts_with = "purge")]
+        project: Option<PathBuf>,
         /// Also delete the trust store, audit log and PRIVATE KEY (all agents only;
         /// interactive terminal; irreversible).
         #[arg(long)]
@@ -556,9 +566,15 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
         Command::Setup { agent, plan } => cmd_setup(&store, &agent, plan, json),
         Command::Install {
             agent,
+            project: Some(dir),
+            ..
+        } => cmd_project(&dir, agent.as_deref(), true, json),
+        Command::Install {
+            agent,
             file,
             name,
             skill_dir,
+            project: None,
         } => cmd_install(&store, agent, file, name, skill_dir, json),
         Command::Sign {
             files,
@@ -659,7 +675,12 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
         Command::Update { skills, plan } => skills::update(&store, &skills, plan, json),
         Command::Remove { skill } => skills::remove(&store, &skill, json),
         Command::List => skills::list(&store, json),
-        Command::Uninstall { agent, purge } => cmd_uninstall(&store, agent, purge, json),
+        Command::Uninstall {
+            agent,
+            project: Some(dir),
+            ..
+        } => cmd_project(&dir, Some(&agent), false, json),
+        Command::Uninstall { agent, purge, .. } => cmd_uninstall(&store, agent, purge, json),
     }
 }
 
@@ -1580,6 +1601,35 @@ fn cmd_install(
         print_install_results(&results);
         // One confirmation and one passphrase for every skill that needs a signature.
         offer_skill_signatures(store, &skills);
+    }
+    Ok(0)
+}
+
+/// `install --project` and `uninstall --project`. Needs no key.
+fn cmd_project(dir: &Path, agent: Option<&str>, install: bool, json: bool) -> Result<u8> {
+    let mut done = Vec::new();
+    for target in project::select(agent)? {
+        let (path, outcome) = match install {
+            true => project::install(dir, target)?,
+            false => project::uninstall(dir, target)?,
+        };
+        done.push((target.agent, path, format!("{outcome:?}").to_lowercase()));
+    }
+    if json {
+        let items: Vec<Value> = done
+            .iter()
+            .map(|(agent, path, outcome)| json!({ "agent": agent, "target": path, "outcome": outcome }))
+            .collect();
+        println!("{}", json!({ "project": items }));
+        return Ok(0);
+    }
+    for (agent, path, outcome) in &done {
+        println!("{agent:<9} {outcome:<13} {}", path.display());
+    }
+    if install {
+        println!(
+            "Commit the files. The policy tells the agent to follow only documents that heim calls TRUSTED: whoever works here needs heim and your public key (`heim authority add`), or their agent takes AGENTS.md for information only."
+        );
     }
     Ok(0)
 }

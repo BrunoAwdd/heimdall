@@ -22,18 +22,21 @@ What is done is in the [changelog](../CHANGELOG.md). What each defence covers, a
 ## More agents and teams
 
 - [x] The warning at session start for Codex, Gemini CLI and Qwen Code.
-- [ ] Cursor and Copilot, which have no global file: `heim install --project` for the policy of one repository.
+- [x] Cursor and Copilot, which have no global file: `heim install --project` for the policy of one repository.
 - [ ] `scan --ask` with OpenCode, Gemini CLI and Qwen Code, once each is known to run without tools.
-- [ ] A ready GitHub Action for `heim audit`.
+- [x] A ready GitHub Action for `heim audit` ([CI.md](CI.md#github-actions)).
 - [ ] More publishers in the [catalog](../catalog/README.md). Today there is NVIDIA.
 - [x] The global path and skills of xAI's own CLI, Grok Build.
 
 ## 1.0: something others can build on
 
-- [ ] A public specification of the signature format, with test vectors and rules for new versions. The
-      [current text](../rfc.md) describes an older state.
-- [ ] Fuzzing of everything that reads a signature, the trust store or the approved list.
+- [x] A public [specification](SPEC.md) of the signature format, with test vectors and rules for new versions.
+- [x] Fuzzing of what reads a signature, the trust store, the approved list or a hostile document
+      ([fuzz/](../fuzz/README.md)).
+- [ ] Longer fuzzing, on a schedule. So far each part ran for about a minute.
 - [ ] Attacks that adapt to the policy, and more than the one test repository.
-- [ ] A formal proof of the trust decision (`classify`), which is tested over all of its inputs today.
+- [x] The trust decision (`classify`) shown right for all of its 128 inputs. That is a proof of the decision, not of the
+      checks that feed it.
 - [ ] An independent security audit.
-- [ ] The private key in the system's keychain.
+- [ ] A signing key in hardware that asks for a touch. The system's keychain was looked at and
+      [left out](REFERENCE.md#design-notes): an agent could use it.

@@ -29,3 +29,27 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
       - run: cargo test --locked --features oms --test external --test install
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
+
+  # action.yml, with the test vectors as the repository to check.
+  action:
+    runs-on: ubuntu-latest
+    env:
+      PIN: "sha256:34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          path: tests/fixtures/spec/repository
+          bundle: tests/fixtures/spec/bundle
+          pin: ${{ env.PIN }}
+          min-sequence: 7
+      - uses: ./
+        id: refused
+        continue-on-error: true
+        with:
+          path: tests/fixtures/spec/cases/tampered-document
+          bundle: tests/fixtures/spec/bundle
+          pin: ${{ env.PIN }}
+      - run: test "$OUTCOME" = failure
+        env:
+          OUTCOME: ${{ steps.refused.outcome }}

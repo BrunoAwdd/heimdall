@@ -154,7 +154,8 @@ It also verifies [OpenSSF Model Signing and Sigstore](docs/FORMATS.md) signature
 [CI and teams](docs/CI.md) ·
 [Threat model](docs/THREAT-MODEL.md) ·
 [Signature formats](docs/FORMATS.md) ·
-[Specification](rfc.md) ·
+[Specification](docs/SPEC.md) ·
+[Design, in Portuguese](rfc.md) ·
 [Roadmap](docs/ROADMAP.md) ·
 [Changelog](CHANGELOG.md)
 

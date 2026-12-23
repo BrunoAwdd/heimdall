@@ -1,0 +1,8 @@
+heimdall-signature v1
+purpose: agent-instructions
+scope: name:SKILL.md
+digest: sha256:2e6eb7ad5d710d5a5583a704ba5b25e74d2226e193844c0960941f2cc50c344f
+key-id: sha256:b62e867fa2f33afe62d5d6b1642e1621d543307846b2a57b897e710919b76709
+issued-at: 1700000000
+expires-at: none
+signature: WKVpTQSaru8wtmhg+zcXu1N0YRAcvFRSlBI4M4ouO/i9MA/lsOUknYNCZtP5ZjfkNBcY982WswlsLUvDse4JBg==

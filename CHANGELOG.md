@@ -6,6 +6,9 @@
   stopped, until you approve again. For Claude Code, Codex, Gemini CLI, Qwen Code and Grok Build, with what each of them
   [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed
   settings of an administrator, `enforced`.
+- **`heim install --project`** writes the policy into one repository, for Cursor and GitHub Copilot.
+- **A GitHub Action** for `heim audit` ([docs/CI.md](docs/CI.md#github-actions)).
+- **A [specification](docs/SPEC.md) of the signature format** with test vectors, and [fuzz targets](fuzz/README.md).
 - The warning when a session starts also works in Codex, Gemini CLI and Qwen Code.
 - **`heim changes --diff`** shows the lines that an update of a plugin changed.
 - `grok` is now Grok Build, xAI's own CLI, with its skills folder. Run `heim setup` to add the skill.

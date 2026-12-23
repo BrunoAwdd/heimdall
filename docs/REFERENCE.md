@@ -100,9 +100,20 @@ is one more entry; anything not listed is covered by `--file`.
 | `grok` | `~/.grok/AGENTS.md` | `~/.grok/skills/heimdall/` | Grok Build, xAI's own CLI; the community's `grok-cli` reads the same file |
 
 `--agent auto` installs only for agents that seem to be in use (their config directory
-exists or the executable is on `PATH`); `all` is every entry. Cursor and Copilot keep global
-rules in their settings UI, not in a file, so only project-level files (`.cursor/rules`,
-`.github/copilot-instructions.md`) can carry the policy; use `--file` on those.
+exists or the executable is on `PATH`); `all` is every entry.
+
+**Cursor and GitHub Copilot** keep global rules in their settings, not in a file, so they get the policy one repository at
+a time:
+
+```sh
+heim install --project .            # or --agent cursor, --agent copilot
+heim uninstall --project .
+```
+
+It writes `.cursor/rules/heimdall.mdc`, applied in every chat, and a marked block in `.github/copilot-instructions.md`.
+`AGENTS.md` is left alone, because a change would break its signature. Commit the files, and everybody who works in the
+repository has the policy. They need `heim` and your public key too (`heim authority add`): without them their agent takes
+`AGENTS.md` for information only. Like the rest it is Advisory, and nobody has measured it.
 
 `install --file <path> --name <name> [--skill-dir <dir>]` registers any other agent: the
 policy block goes into `<path>`, the skill into `<dir>/heimdall/SKILL.md`, and the entry is
@@ -445,7 +456,7 @@ claiming to be approved already.
 ## Design notes
 
 - **Signature file** (`<doc>.sig`): strict, versioned text with exactly one valid
-  spelling; signs `domain || version || purpose || scope || digest || key-id || issued || expires`.
+  spelling ([specification](SPEC.md) with test vectors); signs `domain || version || purpose || scope || digest || key-id || issued || expires`.
 - **Scope**: default `path` binds to the document's canonical absolute path, so a
   copy or clone elsewhere is `SCOPE_MISMATCH` until re-signed. `--scope name`
   binds to the file name only (portable across checkouts).
@@ -462,6 +473,10 @@ claiming to be approved already.
   use them, and `heim key protect` migrates them without changing the key id (old
   signatures stay valid). The old file is replaced, not securely erased.
   `init --passphrase-stdin` exists only for automation and tests.
+- **Why the key is not in the system's keychain**: on Windows and Linux every program of the same user can read an
+  unlocked keychain without a question, and an agent is such a program. The passphrase that only you know is what keeps an
+  agent from signing. Storing it, or the key, would give that away for comfort. A key in hardware that asks for a touch
+  would not, and is on the [roadmap](ROADMAP.md).
 - **Trust anchors**: your own key plus `~/.config/heimdall/trust/authorities/*.pub`
   (base64 public key, same format as `public.key`).
 - **Trust store integrity**: `trust/manifest` is signed by your key and records the hash of

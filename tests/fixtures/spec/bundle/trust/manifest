@@ -1,0 +1,8 @@
+heimdall-store-manifest v1
+sequence: 7
+authority: sha256:34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e
+public-key: sha256:15da2fcb1283bbec769231f32c535fec1e8640d588ffe0071fdff5918ed4274b
+revocations: sha256:7ee42c65e7a247da19703891dae45f4f81567bdbf423c997fa8730a980857801
+authority-file: revoked.pub sha256:84518a7ea272b7e399858403e0aa8148aade3071d63ca2f0cd27fd5e9cb8ab4f
+authority-file: team.pub sha256:44be21f4f17cbd63142a61a67b70e6194c50ebea6d5bc8730948f12f7573342d
+signature: dxQTJV/z3qv1NR7zs/WRLGAPjAxv4r78hYNVXQTeECSKOsNL8VOEYGiVEiuw9sjRPpQY/eZscukexcKpgp5cCg==

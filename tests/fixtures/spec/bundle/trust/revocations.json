@@ -1,0 +1,21 @@
+{
+  "documents": [
+    {
+      "digest": "sha256:77daa8dd2f8b58969faabc77de22f8e004c478d2fbce4cdaeafce19f9b7e0f16",
+      "path": "/example/SKILL.md",
+      "revoked_at": 1700000000
+    },
+    {
+      "digest": "sha256:60a1fa74f728ce3528773db7f8eeb830a859482708df6a07814bf935eaaed7f2",
+      "path": "/example/SKILL.md",
+      "revoked_at": 1700000000
+    }
+  ],
+  "keys": [
+    {
+      "key_id": "sha256:c5b940ed3f65c391965de8295fc5d25f474fa57b48d36eb10ad363b8539c1b79",
+      "revoked_at": 1700000000
+    }
+  ],
+  "version": 1
+}
