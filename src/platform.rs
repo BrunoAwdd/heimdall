@@ -5,11 +5,102 @@
 //! trust directories with 0700, and a private key readable by others is refused.
 //! Windows has no such mode bits: files in the user profile inherit an ACL that
 //! admits only the user, administrators and SYSTEM, and Heimdall relies on that
-//! (THREAT-MODEL, "Windows"). Nothing else in the crate is platform specific.
+//! (THREAT-MODEL, "Windows"). The root anchor is the one place where Windows
+//! ACLs are read. Nothing else in the crate is platform specific.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// What an anchor file and its folders must satisfy. Only Unix needs the
+/// parameters: on Windows the trusted principals are fixed (Administrators,
+/// SYSTEM, TrustedInstaller).
+#[derive(Debug, Clone)]
+pub struct Guard {
+    /// The only user that may own the file and its folders (root).
+    pub owner: u32,
+    /// Folders are checked from the file up to and including this one.
+    pub top: PathBuf,
+}
+
+/// The fixed location of this machine's anchor and its requirements.
+#[cfg(unix)]
+pub fn system_anchor() -> io::Result<(PathBuf, Guard)> {
+    let guard = Guard {
+        owner: 0,
+        top: PathBuf::from("/"),
+    };
+    Ok((PathBuf::from("/etc/heimdall/anchor"), guard))
+}
+
+/// Whether only `guard.owner` can change what `path` holds: the file and every
+/// folder up to `guard.top` belong to it and are writable by nobody else.
+#[cfg(unix)]
+pub fn check_protected(path: &Path, guard: &Guard) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let show = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
+    let parent = path.parent().ok_or("it has no folder")?;
+    // Resolved first, so that symlinked system folders (macOS `/etc`) are
+    // judged by where they really lead.
+    let parent = fs::canonicalize(parent).map_err(|e| show(parent, e))?;
+    let top = fs::canonicalize(&guard.top).map_err(|e| show(&guard.top, e))?;
+    let name = path.file_name().ok_or("it has no name")?;
+    let file = parent.join(name);
+
+    for (i, item) in std::iter::once(file.as_path())
+        .chain(parent.ancestors())
+        .enumerate()
+    {
+        let meta = fs::symlink_metadata(item).map_err(|e| show(item, e))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{} is a symbolic link", item.display()));
+        }
+        if meta.uid() != guard.owner {
+            return Err(format!(
+                "{} is owned by user {} and must be owned by user {}",
+                item.display(),
+                meta.uid(),
+                guard.owner
+            ));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(format!(
+                "{} is writable by group or others (mode {:o}); remove that with `chmod go-w`",
+                item.display(),
+                meta.mode() & 0o777
+            ));
+        }
+        if i > 0 && item == top {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Commands that write `content` to the anchor as root.
+#[cfg(unix)]
+pub fn anchor_commands(path: &Path, content: &str) -> String {
+    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+    let dir = quote(path.parent().unwrap_or(path));
+    let file = quote(path);
+    format!(
+        "sudo mkdir -p {dir}\n\
+         sudo chown root {dir}\n\
+         sudo chmod 755 {dir}\n\
+         sudo rm -f {file}\n\
+         sudo tee {file} >/dev/null <<'EOF'\n\
+         {content}EOF\n\
+         sudo chown root {file}\n\
+         sudo chmod 644 {file}\n"
+    )
+}
+
+#[cfg(windows)]
+pub use windows_anchor::{anchor_commands, check_protected, system_anchor};
+
+#[cfg(windows)]
+mod windows_anchor;
 
 /// Opens `path` for writing, creating it with `mode` on Unix. `exclusive`
 /// refuses to touch an existing file; otherwise it is truncated.

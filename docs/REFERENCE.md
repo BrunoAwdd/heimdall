@@ -27,6 +27,15 @@ heim revoke --key <key_id>        # revoke a whole authority (terminal + passphr
 heim authority list               # trusted authorities and trust store state
 heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
 heim authority remove colleague   # stop trusting it (by name or key id)
+heim search [text]                # publishers heim knows, or their skills that match
+heim add nvidia/cuopt [--plan]    # download, verify and install a signed skill (see "Installing skills")
+heim update [nvidia/cuopt] [--plan]   # replace with the latest signed version
+heim list                         # skills installed with add, and their trust state
+heim remove nvidia/cuopt          # delete one and stop trusting it
+heim verify ./skill --format oms  # a folder signed with another tool (see FORMATS.md)
+heim audit . --format native,oms,sigstore   # accept several kinds of signature
+heim publisher list|add|remove    # whose signatures in those formats you accept, and where
+heim publisher sigstore-root trusted_root.json   # import the Sigstore root (terminal + passphrase)
 heim uninstall                    # remove policy + skill from agents; keys are kept
 heim uninstall --purge            # ALSO delete trust store and private key (terminal only, type `purge`)
 ```
@@ -103,6 +112,47 @@ The pin is mandatory and must be kept where a change to the repository cannot al
 it; see [docs/CI.md](docs/CI.md) for GitHub Actions, GitLab and pre-commit examples, how to
 keep the bundle fresh after a revocation, and what a bundle cannot do.
 
+## Installing skills
+
+`heim add <publisher>/<skill>...` installs skills their publisher signed with OpenSSF Model
+Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
+
+1. Looks the publisher up in the [catalog](../catalog/README.md) compiled into `heim`.
+2. Downloads the skill with your `git` into a temporary folder. Files are read as Git stores
+   them: no hooks, filters or line-ending conversion run, and links are refused.
+3. Verifies the signature and every file. Anything but `TRUSTED` stops here.
+4. Shows the source, the key, how many files can run, what the keyword scan flagged and where
+   it goes, then asks for your confirmation and passphrase.
+5. Records that **exact version** in the trust store, then puts the skill in place.
+
+| Option | Effect |
+| --- | --- |
+| `--plan` (`add`, `update`) | download, verify and show, change nothing; works without a terminal, so an agent can run it |
+| `--agent <name>` | one agent, `auto` (default: the agents found here) or `all`. Agents without a skills folder are skipped |
+| `--dir <folder>` | install below this folder, such as a project's `.claude/skills` |
+| `--catalog <file>` | use your own catalog file, for a company's private repository (`https://`, `ssh://` or `file://`) |
+
+- **The version is what you trust.** The publisher gets a `content:sha256:...` scope per
+  installed version, not a blank cheque. A newer or older version is `SCOPE_MISMATCH` until
+  you confirm it.
+- **Agents need nothing new.** `heim verify <file>` and `heim audit` recognise files inside an
+  installed skill and check the whole folder. `--format native` turns that off.
+- `update` shows added, changed and removed files, and warns when the repository offers a
+  version you already replaced. A key that changed is refused: check it with the publisher,
+  then `heim publisher remove` and add again.
+- `heim` never overwrites or deletes a folder it did not install, or one you edited.
+- `~/.config/heimdall/heim.lock` records the source, commit, digest and folders. It is not signed
+  and does not need to be: editing it cannot make anything `TRUSTED` or get another folder deleted.
+- Each change seals the trust store. Export your CI bundle again, and raise the anchor if you
+  use one.
+- `uninstall` leaves these skills in place. Run `heim remove` first if you want them gone.
+
+## Other signature formats
+
+Builds with `--features oms` or `--features sigstore` can verify OpenSSF Model Signing
+folders and Sigstore bundles, offline, from publishers you configure with a scope. The
+default build has neither, and says so if asked. See [FORMATS.md](FORMATS.md).
+
 ## Platforms
 
 Linux, macOS and Windows build from the same source, and `.github/workflows/ci.yml` runs
@@ -120,6 +170,43 @@ covered by fewer of them.
   and a `.sig` stops parsing. In a repository that carries signatures add a
   `.gitattributes` with `*.md -text` and `*.sig text eol=lf`.
 - The tests of `scan --ask` use shell scripts as fake agents, so they run only on Unix; on Windows that path is compiled but untested.
+
+## The anchor (optional, with root)
+
+The signed manifest cannot tell that your whole authority was replaced, or that an older
+trust store was put back. An anchor can: a small file that you may read but only an
+administrator may write, naming your authority and the oldest store it accepts.
+
+| | Without an anchor (default) | With an anchor |
+| --- | --- | --- |
+| Needs root / Administrator | never | to create it and to raise it |
+| Replaced authority | not detected | `ERROR` |
+| Rolled-back store | not detected | `ERROR` below `min_sequence` |
+
+```toml
+# /etc/heimdall/anchor    (Windows: C:\ProgramData\heimdall\anchor)
+[[authority]]
+key_id = "sha256:..."
+min_sequence = 3
+```
+
+`heim anchor` checks the store and the anchor, says what is wrong if anything is, and
+prints the commands for you to run (a shell script, or PowerShell for an elevated prompt).
+`heim` never asks for elevated rights and never writes the file. There is one
+`[[authority]]` entry per key, so users of a shared machine can each have theirs.
+
+- Raise it after every change that seals the store (`revoke`, `authority add|remove`,
+  `publisher`, `store seal`); `status` says `degraded` while it is behind, and a rollback within that
+  gap is not detected.
+- An anchor that exists but cannot be believed (owner, permissions, format) is an error,
+  not a fallback to the mode without it.
+- `heim` never offers to lower `min_sequence`, and will not seal a store that is older than
+  it. After a deliberate restore, edit the file yourself.
+- `uninstall --purge` leaves the anchor alone. A new key is rejected until you add it.
+- Install `heim` somewhere only an administrator can write (for example `/usr/local/bin`
+  owned by root, or `C:\Program Files`); `cargo install` puts it where you can write.
+- It applies to the local store. `--bundle` has its own `--pin` and `--min-sequence`.
+- The command-line tests read this machine's anchor, so they assume there is none.
 
 ## Scripts a document refers to
 

@@ -16,3 +16,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      # The optional formats; `sigstore` includes `oms`. They run even if a step
+      # above failed, so that one run shows every problem.
+      - run: cargo clippy --all-targets --locked --features sigstore -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --locked --no-fail-fast --features sigstore
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --all-targets --locked --features oms -- -D warnings
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
+      - run: cargo test --locked --features oms --test external --test install
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}

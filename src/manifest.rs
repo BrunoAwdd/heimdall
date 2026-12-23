@@ -8,8 +8,9 @@
 //!
 //! What this does NOT do (see docs/THREAT-MODEL.md): an attacker who replaces
 //! the whole authority (new keypair, new manifest) or restores an older, valid
-//! manifest together with the older files is not detected. Nothing in
-//! user-writable storage can anchor against that.
+//! manifest together with the older files is not detected by the manifest.
+//! Nothing in user-writable storage can anchor against that; the optional
+//! root-owned [`crate::anchor`] does.
 //!
 //! Text format (exactly one valid spelling, like `.sig` files):
 //!

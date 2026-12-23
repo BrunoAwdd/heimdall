@@ -73,7 +73,7 @@ fn bound_path(doc: &Path) -> std::io::Result<PathBuf> {
 /// on another (and is then a scope mismatch there, not a malformed file).
 /// Accepts `/dir/file`, `C:\dir\file` and `\\server\share\file`, the latter
 /// covering the `\\?\C:\...` form that `canonicalize` returns on Windows.
-fn is_absolute_scope(path: &str) -> bool {
+pub(crate) fn is_absolute_scope(path: &str) -> bool {
     match path.as_bytes() {
         [b'/', _, ..] => true,
         [b'\\', b'\\', _, ..] => true,
@@ -174,7 +174,7 @@ fn bad(msg: &str) -> Error {
     Error::BadSignatureFile(msg.to_owned())
 }
 
-fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

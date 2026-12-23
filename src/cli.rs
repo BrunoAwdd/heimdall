@@ -8,20 +8,29 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use crate::adapters::{self, AdapterRecord, Agent};
+use crate::anchor::Anchor;
 use crate::audit::{AuditReport, EventLog};
 use crate::crypto;
 use crate::error::{Error, Result};
+use crate::external::{ExternalVerifier, Format as ExternalFormat};
 use crate::keyfile::{Format, KdfParams};
 use crate::launcher;
+use crate::manifest::Manifest;
+use crate::platform;
 use crate::policy::{self, BlockState, Outcome};
+use crate::publisher::{DEFAULT_ROOT_MAX_AGE_DAYS, Method, Publisher, PublisherScope};
 use crate::references::{self, RefStatus};
 use crate::review;
 use crate::scan::{self, ScanReport, Triage};
 use crate::signature::{ScopeKind, SignPlan};
 use crate::skill::{self, SkillState};
-use crate::trust_store::{Paths, TrustStore, authority_file_name, check_passphrase, write_atomic};
+use crate::trust_store::{
+    AnchorStatus, Paths, TrustStore, authority_file_name, check_passphrase, write_atomic,
+};
 use crate::verifier::{Report, TrustState, Verifier};
 use zeroize::Zeroizing;
+
+mod skills;
 
 #[derive(Parser)]
 #[command(
@@ -114,7 +123,18 @@ pub enum Command {
     },
     /// Verify one document; the exit code encodes the trust state.
     Verify {
+        /// The document; with `--format oms`, usually the signed folder.
         file: PathBuf,
+        /// Which kind of signature to check. Only the one named is looked at.
+        /// Formats other than `native` trust the signers listed by
+        /// `heim publisher list`, and need a build that includes them. By
+        /// default `native`, or `oms` inside a skill installed with `heim add`.
+        #[arg(long, value_enum)]
+        format: Option<FormatArg>,
+        /// The signature file, when it is not next to the content under a
+        /// usual name. Not for `--format native`.
+        #[arg(long)]
+        signature: Option<PathBuf>,
         #[command(flatten)]
         trust: TrustSource,
     },
@@ -122,6 +142,10 @@ pub enum Command {
     Audit {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Kinds of signature to accept, separated by commas. With `oms`, a
+        /// signed folder is verified as a whole.
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "native")]
+        format: Vec<FormatArg>,
         #[command(flatten)]
         trust: TrustSource,
     },
@@ -165,10 +189,64 @@ pub enum Command {
         #[arg(long, value_name = "KEY_ID")]
         key: Option<String>,
     },
+    /// Check the optional root-owned anchor, which catches a replaced authority
+    /// or a rolled-back trust store, and show the commands that set it up.
+    /// Changes nothing and never asks for elevated rights.
+    Anchor,
     /// List, add or remove the authorities whose signatures are trusted.
     Authority {
         #[command(subcommand)]
         action: AuthorityAction,
+    },
+    /// Find skills to install. Alone, lists the publishers heim knows; with a
+    /// text, downloads their lists and shows the skills that match.
+    Search {
+        text: Option<String>,
+        /// Use this catalog file instead of the built-in list.
+        #[arg(long, value_name = "FILE")]
+        catalog: Option<PathBuf>,
+    },
+    /// Download signed skills, verify them and install them for your agents
+    /// (interactive terminal, passphrase).
+    Add {
+        /// `<publisher>/<skill>`, for example `nvidia/cuopt`. One publisher at
+        /// a time.
+        #[arg(required = true)]
+        skills: Vec<String>,
+        /// An agent name, `auto` (the agents found here) or `all`.
+        #[arg(long, default_value = "auto")]
+        agent: String,
+        /// Install below this folder instead, such as a project's
+        /// `.claude/skills`.
+        #[arg(long, conflicts_with = "agent")]
+        dir: Option<PathBuf>,
+        /// Use this catalog file instead of the built-in list.
+        #[arg(long, value_name = "FILE")]
+        catalog: Option<PathBuf>,
+        /// Download, verify and show what would happen, but change nothing.
+        /// Works without a terminal.
+        #[arg(long)]
+        plan: bool,
+    },
+    /// Replace installed skills with their latest signed version, after showing
+    /// what changed (interactive terminal, passphrase).
+    Update {
+        /// Skills to update; all of them when none is named.
+        skills: Vec<String>,
+        /// Show what would change, but change nothing. Works without a terminal.
+        #[arg(long)]
+        plan: bool,
+    },
+    /// Delete a skill installed with `add` and stop trusting it (interactive
+    /// terminal, passphrase).
+    Remove { skill: String },
+    /// List the skills installed with `add` and the trust state of each.
+    List,
+    /// List, add or remove the publishers trusted through other signature
+    /// formats (OpenSSF Model Signing, Sigstore), each limited to a scope.
+    Publisher {
+        #[command(subcommand)]
+        action: PublisherAction,
     },
     /// Remove the policy from agent configuration. Keys are never deleted.
     Uninstall {
@@ -207,6 +285,47 @@ pub enum AuthorityAction {
     /// Stop trusting an additional authority, by name or key id (interactive
     /// terminal, passphrase). The local authority cannot be removed.
     Remove { selector: String },
+}
+
+#[derive(Subcommand)]
+pub enum PublisherAction {
+    /// Show the configured publishers and the age of the Sigstore root.
+    List,
+    /// Trust a publisher for a scope (interactive terminal, passphrase).
+    #[command(group(clap::ArgGroup::new("who").required(true).args(["key", "ca", "identity"])))]
+    Add {
+        /// Your name for it: becomes `trust/authorities/<NAME>.publisher`.
+        name: String,
+        /// OMS: a PEM file with the publisher's public key.
+        #[arg(long, value_name = "PEM")]
+        key: Option<PathBuf>,
+        /// OMS: a PEM file with the CA certificate. Trusts every signing
+        /// certificate that CA issues.
+        #[arg(long, value_name = "PEM")]
+        ca: Option<PathBuf>,
+        /// Sigstore: the exact identity in the certificate (an email address
+        /// or a workflow URL).
+        #[arg(long, requires = "issuer")]
+        identity: Option<String>,
+        /// Sigstore: the exact OIDC issuer that vouches for the identity.
+        #[arg(long, requires = "identity", conflicts_with_all = ["key", "ca"])]
+        issuer: Option<String>,
+        /// What it may sign for: `name:<file or folder name>`, `under:<path>`,
+        /// `content:sha256:<digest>` for one exact version, or `any`. Repeat it
+        /// for more than one.
+        #[arg(long, required = true)]
+        scope: Vec<String>,
+    },
+    /// Stop trusting a publisher (interactive terminal, passphrase).
+    Remove { name: String },
+    /// Import the Sigstore `trusted_root.json` that you obtained yourself, or
+    /// a newer one (interactive terminal, passphrase). heim never downloads it.
+    SigstoreRoot {
+        file: PathBuf,
+        /// Refuse to verify with this root after this many days.
+        #[arg(long, default_value_t = DEFAULT_ROOT_MAX_AGE_DAYS)]
+        max_age_days: u32,
+    },
 }
 
 /// Where `verify` and `audit` take their trust from. By default the local
@@ -251,6 +370,26 @@ pub enum AskArg {
     Codex,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FormatArg {
+    /// Heimdall's own `.sig` files.
+    Native,
+    /// OpenSSF Model Signing bundles.
+    Oms,
+    /// Sigstore bundles over one file.
+    Sigstore,
+}
+
+impl FormatArg {
+    fn external(self) -> Option<ExternalFormat> {
+        match self {
+            FormatArg::Native => None,
+            FormatArg::Oms => Some(ExternalFormat::Oms),
+            FormatArg::Sigstore => Some(ExternalFormat::Sigstore),
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum ScopeArg {
     Path,
@@ -292,12 +431,23 @@ pub fn run(cli: Cli) -> u8 {
 /// local store.
 fn standalone(command: &Command, json: bool) -> Option<Result<u8>> {
     match command {
-        Command::Verify { file, trust } if trust.bundle.is_some() => {
-            Some(verifier_from_bundle(trust).and_then(|v| cmd_verify_with(&v, file, json)))
-        }
-        Command::Audit { path, trust } if trust.bundle.is_some() => {
-            Some(verifier_from_bundle(trust).and_then(|v| cmd_audit_with(&v, path, json, None)))
-        }
+        Command::Verify {
+            file,
+            format,
+            signature,
+            trust,
+        } if trust.bundle.is_some() => Some(cmd_verify(
+            &Trust::Bundle(trust),
+            file,
+            *format,
+            signature.as_deref(),
+            json,
+        )),
+        Command::Audit {
+            path,
+            format,
+            trust,
+        } if trust.bundle.is_some() => Some(cmd_audit(&Trust::Bundle(trust), path, format, json)),
         Command::Bundle {
             action: BundleAction::Info { dir },
         } => Some(cmd_bundle_info(dir, json)),
@@ -305,12 +455,41 @@ fn standalone(command: &Command, json: bool) -> Option<Result<u8>> {
     }
 }
 
-fn verifier_from_bundle(trust: &TrustSource) -> Result<Verifier> {
-    let (Some(dir), Some(pin)) = (&trust.bundle, &trust.pin) else {
-        return Err(Error::Refused("--bundle needs --pin".into()));
-    };
-    let (authorities, revocations, _) = TrustStore::open_bundle(dir, pin, trust.min_sequence)?;
-    Ok(Verifier::new(authorities, revocations, now()?))
+/// Where a verification takes its trust from.
+enum Trust<'a> {
+    Store(&'a TrustStore),
+    Bundle(&'a TrustSource),
+}
+
+impl Trust<'_> {
+    fn bundle(source: &TrustSource) -> Result<(&Path, &str, Option<u64>)> {
+        match (&source.bundle, &source.pin) {
+            (Some(dir), Some(pin)) => Ok((dir, pin, source.min_sequence)),
+            _ => Err(Error::Refused("--bundle needs --pin".into())),
+        }
+    }
+
+    fn native(&self) -> Result<Verifier> {
+        match self {
+            Trust::Store(store) => Verifier::from_store(store, now()?),
+            Trust::Bundle(source) => {
+                let (dir, pin, min) = Self::bundle(source)?;
+                let (authorities, revocations, _) = TrustStore::open_bundle(dir, pin, min)?;
+                Ok(Verifier::new(authorities, revocations, now()?))
+            }
+        }
+    }
+
+    fn external(&self) -> Result<ExternalVerifier> {
+        let external = match self {
+            Trust::Store(store) => store.load_external()?,
+            Trust::Bundle(source) => {
+                let (dir, pin, min) = Self::bundle(source)?;
+                TrustStore::open_bundle_external(dir, pin, min)?
+            }
+        };
+        Ok(ExternalVerifier::new(external, now()?))
+    }
 }
 
 fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
@@ -340,8 +519,21 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
             cover_referenced,
             json,
         ),
-        Command::Verify { file, .. } => cmd_verify(&store, &file, json),
-        Command::Audit { path, .. } => cmd_audit(&store, &path, json),
+        Command::Verify {
+            file,
+            format,
+            signature,
+            ..
+        } => cmd_verify(
+            &Trust::Store(&store),
+            &file,
+            format,
+            signature.as_deref(),
+            json,
+        ),
+        Command::Audit { path, format, .. } => {
+            cmd_audit(&Trust::Store(&store), &path, &format, json)
+        }
         Command::Bundle { action } => match action {
             BundleAction::Export { dir } => cmd_bundle_export(&store, &dir, json),
             BundleAction::Info { dir } => cmd_bundle_info(&dir, json),
@@ -368,7 +560,28 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
                 "give either a file or --key <KEY_ID>, not both".into(),
             )),
         },
+        Command::Anchor => cmd_anchor(&store, json),
         Command::Authority { action } => cmd_authority(&store, action, json),
+        Command::Publisher { action } => cmd_publisher(&store, action, json),
+        Command::Search { text, catalog } => {
+            skills::search(&store, text.as_deref(), catalog.as_deref(), json)
+        }
+        Command::Add {
+            skills,
+            agent,
+            dir,
+            catalog,
+            plan,
+        } => {
+            let to = match &dir {
+                Some(dir) => skills::Destination::Folder(dir),
+                None => skills::Destination::Agents(&agent),
+            };
+            skills::add(&store, &skills, to, catalog.as_deref(), plan, json)
+        }
+        Command::Update { skills, plan } => skills::update(&store, &skills, plan, json),
+        Command::Remove { skill } => skills::remove(&store, &skill, json),
+        Command::List => skills::list(&store, json),
         Command::Uninstall { agent, purge } => cmd_uninstall(&store, agent, purge, json),
     }
 }
@@ -379,6 +592,134 @@ fn require_init(store: &TrustStore) -> Result<()> {
     } else {
         Err(Error::NotInitialized)
     }
+}
+
+/// Before asking for anything: the store must match its manifest and be
+/// accepted by the anchor.
+fn verified_store(store: &TrustStore) -> Result<Manifest> {
+    let manifest = store.integrity()?;
+    store.check_anchor(&manifest)?;
+    Ok(manifest)
+}
+
+/// After a change that sealed the store again.
+fn anchor_reminder(store: &TrustStore) {
+    if let AnchorStatus::Active { behind_by: 1.., .. } = store.anchor_status() {
+        eprintln!(
+            "note: the anchor still allows the previous version of the trust store. Run `heim anchor` to raise it, or a rollback to that version will not be noticed."
+        );
+    }
+}
+
+/// Shows where this store stands against the root anchor and what the operator
+/// would run to create or raise it. Read only.
+fn cmd_anchor(store: &TrustStore, json: bool) -> Result<u8> {
+    require_init(store)?;
+    let Some(source) = store.paths.anchor.clone() else {
+        return Err(Error::Refused("these paths have no anchor".into()));
+    };
+    // Never propose anchoring a store that does not verify by itself.
+    let manifest = store.integrity()?;
+    let (key_id, sequence) = (manifest.authority, manifest.sequence);
+    let fresh = || Anchor::default().with(&key_id, sequence);
+
+    let (state, problem, proposed, caution): (_, Option<String>, Option<Anchor>, Option<&str>) =
+        match source.load() {
+            Ok(None) => ("none", None, Some(fresh()), None),
+            Err(e) => (
+                "failed",
+                Some(e.to_string()),
+                Some(fresh()),
+                Some(
+                    "The commands replace the file, so entries of other users in it are lost. Run them only if the key id below is yours.",
+                ),
+            ),
+            Ok(Some(anchor)) => {
+                let problem = anchor
+                    .check(&key_id, sequence)
+                    .err()
+                    .map(|why| Error::Anchor(why).to_string());
+                match anchor.entry(&key_id).map(|e| e.min_sequence) {
+                    None => (
+                        "failed",
+                        problem,
+                        Some(anchor.with(&key_id, sequence)),
+                        Some(
+                            "Run the commands only if you expect this: a key you just created, or another user of this machine. If not, your trust store may have been replaced.",
+                        ),
+                    ),
+                    Some(min) if sequence < min => (
+                        "failed",
+                        problem,
+                        None,
+                        Some(
+                            "No command is offered: lowering min_sequence is how a rollback would be accepted. Investigate; if it is what you want, edit the file yourself.",
+                        ),
+                    ),
+                    Some(min) if sequence > min => {
+                        ("behind", None, Some(anchor.with(&key_id, sequence)), None)
+                    }
+                    Some(_) => ("ok", None, None, None),
+                }
+            }
+        };
+    let commands = proposed.map(|a| source.commands(&a));
+    // The anchor protects nothing if the program that reads it can be swapped.
+    let binary_warning = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|exe| platform::check_protected(&exe, &source.guard))
+        .err()
+        .map(|why| {
+            format!(
+                "heim itself can be replaced without administrator rights ({why}). Whoever replaces it skips the anchor: install it in a folder only an administrator can write."
+            )
+        });
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "state": state,
+                "path": source.path,
+                "key_id": key_id,
+                "sequence": sequence,
+                "problem": problem,
+                "caution": caution,
+                "commands": commands,
+                "binary_warning": binary_warning,
+                "who_applies": "the user, in their own terminal, with administrator rights",
+            }))
+            .map_err(|e| Error::Config(e.to_string()))?
+        );
+    } else {
+        println!("Anchor : {}", source.path.display());
+        println!(
+            "State  : {}",
+            match state {
+                "none" =>
+                    "none. A replaced authority or a rolled-back trust store is not detected.",
+                "ok" => "ok. It matches this trust store.",
+                "behind" => "behind. A rollback to a version it still allows would not be noticed.",
+                _ => "FAILED. No document is TRUSTED until this is resolved.",
+            }
+        );
+        if let Some(p) = &problem {
+            println!("Problem: {p}");
+        }
+        println!("Store  : {key_id}, sequence {sequence}");
+        if let Some(text) = caution {
+            println!("\n{text}");
+        }
+        if let Some(text) = &commands {
+            println!(
+                "\nTo {} it, run this yourself (heim does not elevate):\n\n{text}\nThen run `heim anchor` again to check. It needs `sudo` or an administrator that asks before acting: if your user gets those rights silently, a script gets them too.",
+                if state == "none" { "create" } else { "update" }
+            );
+        }
+        if let Some(text) = &binary_warning {
+            println!("\nWarning: {text}");
+        }
+    }
+    Ok(if state == "failed" { 1 } else { 0 })
 }
 
 /// Best effort: a failing audit log must not undo an operation already done,
@@ -569,6 +910,11 @@ fn cmd_sign(
     json: bool,
 ) -> Result<u8> {
     require_init(store)?;
+    if let AnchorStatus::Failed(why) = store.anchor_status() {
+        eprintln!(
+            "warning: {why}\nwarning: what you sign now will not verify until this is resolved"
+        );
+    }
     let config = store.load_config()?;
     let opts = SignOptions {
         kind: match scope {
@@ -637,13 +983,33 @@ fn print_report(report: &Report) {
     println!("  {}", report.detail);
 }
 
-fn cmd_verify(store: &TrustStore, file: &Path, json: bool) -> Result<u8> {
-    let verifier = Verifier::from_store(store, now()?)?;
-    cmd_verify_with(&verifier, file, json)
-}
-
-fn cmd_verify_with(verifier: &Verifier, file: &Path, json: bool) -> Result<u8> {
-    let report = verifier.verify(file);
+fn cmd_verify(
+    trust: &Trust<'_>,
+    file: &Path,
+    format: Option<FormatArg>,
+    signature: Option<&Path>,
+    json: bool,
+) -> Result<u8> {
+    let installed = match (trust, format, signature) {
+        (Trust::Store(store), None, None) => skills::folder_of(store, file),
+        _ => None,
+    };
+    let report = match format.and_then(FormatArg::external) {
+        Some(format) => {
+            format.require()?;
+            trust.external()?.verify(file, format, signature)
+        }
+        None if signature.is_some() => {
+            return Err(Error::Refused(
+                "--signature is for --format oms or sigstore; a native signature is always <document>.sig"
+                    .into(),
+            ));
+        }
+        None => match &installed {
+            Some(dir) => skills::verify_inside(trust, file, dir)?,
+            None => trust.native()?.verify(file),
+        },
+    };
     if json {
         println!(
             "{}",
@@ -655,21 +1021,27 @@ fn cmd_verify_with(verifier: &Verifier, file: &Path, json: bool) -> Result<u8> {
     Ok(report.state.exit_code())
 }
 
-fn cmd_audit(store: &TrustStore, root: &Path, json: bool) -> Result<u8> {
-    let verifier = Verifier::from_store(store, now()?)?;
-    cmd_audit_with(&verifier, root, json, Some(store))
-}
-
-/// `log` is the local store whose audit log records the run; a bundle has none.
-fn cmd_audit_with(
-    verifier: &Verifier,
-    root: &Path,
-    json: bool,
-    log: Option<&TrustStore>,
-) -> Result<u8> {
-    let audit = AuditReport::run(root, verifier)?;
+fn cmd_audit(trust: &Trust<'_>, root: &Path, formats: &[FormatArg], json: bool) -> Result<u8> {
+    let native = formats
+        .contains(&FormatArg::Native)
+        .then(|| trust.native())
+        .transpose()?;
+    let others: Vec<ExternalFormat> = formats.iter().filter_map(|f| f.external()).collect();
+    let installed = match trust {
+        Trust::Store(store) => skills::installed_dirs(store),
+        Trust::Bundle(_) => Vec::new(),
+    };
+    let audit = match &native {
+        Some(verifier) if others.is_empty() && installed.is_empty() => {
+            AuditReport::run(root, verifier)?
+        }
+        _ => trust
+            .external()?
+            .audit(root, native.as_ref(), &others, &installed)?,
+    };
     let trusted = audit.count(TrustState::Trusted);
-    if let Some(store) = log {
+    // The local store's audit log records the run; a bundle has none.
+    if let Trust::Store(store) = trust {
         log_event(
             store,
             "audit",
@@ -719,6 +1091,9 @@ fn print_bundle_info(info: &crate::trust_store::BundleInfo) {
     println!("  signed by  : {}", info.key_id);
     println!("  sequence   : {}", info.sequence);
     println!("  authorities: {} besides the signer", info.authorities);
+    if info.publishers > 0 {
+        println!("  publishers : {}", info.publishers);
+    }
 }
 
 fn cmd_bundle_info(dir: &Path, json: bool) -> Result<u8> {
@@ -807,6 +1182,12 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
             json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust })
         })
         .collect();
+    let anchor = if initialized {
+        store.anchor_status()
+    } else {
+        AnchorStatus::Absent
+    };
+    let anchor_failed = matches!(anchor, AnchorStatus::Failed(_));
     // One summary an agent (or a script) can read: fixed sentences only.
     let (health, problems) = {
         let mut broken: Vec<&str> = Vec::new();
@@ -818,6 +1199,12 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                 broken.push(
                     "the trust store is not sealed or does not match its signed manifest; no document can be TRUSTED",
                 );
+            }
+            if anchor_failed {
+                broken.push("the anchor check failed; no document can be TRUSTED");
+            }
+            if matches!(anchor, AnchorStatus::Active { behind_by: 1.., .. }) {
+                degraded.push("the anchor is behind the trust store".to_owned());
             }
             if config_error.is_some() {
                 broken.push("config.toml is invalid");
@@ -884,7 +1271,10 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                 || agents.iter().any(|a| {
                     matches!(a["policy"].as_str(), Some("outdated"))
                         || matches!(a["skill"].as_str(), Some("outdated"))
-                        || (matches!(a["skill"].as_str(), Some("installed" | "outdated"))
+                        // With a failed anchor nothing is TRUSTED, and signing
+                        // again would not change that.
+                        || (!anchor_failed
+                            && matches!(a["skill"].as_str(), Some("installed" | "outdated"))
                             && a["skill_trust"].as_str() != Some("TRUSTED"))
                 });
             if setup_fixes {
@@ -900,6 +1290,19 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                     "the trust store changed since it was sealed: if you did that yourself, seal it again; if not, investigate first".into(),
                     true,
                 );
+            }
+            match &anchor {
+                AnchorStatus::Failed(_) => add(
+                    "heim anchor",
+                    "shows what the anchor rejects; investigate before changing it".into(),
+                    true,
+                ),
+                AnchorStatus::Active { behind_by: 1.., .. } => add(
+                    "heim anchor",
+                    "shows how to raise the anchor to the current trust store".into(),
+                    false,
+                ),
+                _ => {}
             }
             if config_error.is_some() {
                 add(
@@ -941,6 +1344,11 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                 "store_integrity": integrity,
                 "store_integrity_ok": integrity_ok,
                 "authorities": authorities,
+                "anchor": match &anchor {
+                    AnchorStatus::Absent => json!({ "mode": "none" }),
+                    AnchorStatus::Active { min_sequence, behind_by } => json!({ "mode": "active", "min_sequence": min_sequence, "behind_by": behind_by }),
+                    AnchorStatus::Failed(why) => json!({ "mode": "failed", "problem": why }),
+                },
                 "revoked_keys": revocations.as_ref().map(|r| r.keys.len()),
                 "revoked_documents": revocations.as_ref().map(|r| r.documents.len()),
                 "mode": mode,
@@ -984,6 +1392,21 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
         }
         if let Some(n) = authorities {
             println!("Authorities : {n}");
+        }
+        if initialized {
+            println!(
+                "Anchor      : {}",
+                match &anchor {
+                    AnchorStatus::Absent =>
+                        "none (without root): a replaced authority or a rolled-back store is not detected; see `heim anchor`".to_owned(),
+                    AnchorStatus::Active {
+                        min_sequence: Some(min),
+                        ..
+                    } => format!("active (with root), min_sequence {min}"),
+                    AnchorStatus::Active { .. } => "active (with root)".to_owned(),
+                    AnchorStatus::Failed(why) => format!("FAILED: {why}"),
+                }
+            );
         }
         if let Some(r) = &revocations {
             println!(
@@ -1209,6 +1632,12 @@ fn setup_plan(store: &TrustStore, selector: &str) -> Result<SetupPlan> {
                 "create your signing key (you choose a passphrase; the key stays in {})",
                 p.private_key().display()
             ));
+            if store.anchor_status() != AnchorStatus::Absent {
+                plan.steps.push(
+                    "this machine has an anchor and your new key will not be in it: nothing is TRUSTED until you then run `heim anchor` and apply what it shows"
+                        .into(),
+                );
+            }
         }
     } else {
         match store.key_format() {
@@ -1237,6 +1666,13 @@ fn setup_plan(store: &TrustStore, selector: &str) -> Result<SetupPlan> {
             plan.blockers.push(format!(
                 "the trust store does not match its signed manifest ({e}). Setup will not bless it. If you made that change yourself, run `heim store seal`; if not, investigate"
             ));
+        }
+        if let AnchorStatus::Failed(why) = store.anchor_status() {
+            plan.blockers.push(format!("{why}. See `heim anchor`"));
+        } else if plan.seal
+            && let Err(e) = store.load_public().and_then(|k| store.check_seal(&k))
+        {
+            plan.blockers.push(e.to_string());
         }
         let own_revoked = match (store.load_public(), store.load_revocations()) {
             (Ok(k), Ok(r)) => r.key_revoked(&crypto::key_id(&k)),
@@ -1537,9 +1973,10 @@ fn cmd_revoke(store: &TrustStore, file: &Path, json: bool) -> Result<u8> {
         return Err(Error::Refused("revocation cancelled".into()));
     }
     // Refuse before asking for the passphrase if the store cannot be built on.
-    store.integrity()?;
+    verified_store(store)?;
     let key = unlock(store)?;
     let added = store.revoke_document(&key, &digest, &canonical.to_string_lossy(), now()?)?;
+    anchor_reminder(store);
     log_event(
         store,
         "revoke",
@@ -1561,7 +1998,7 @@ fn cmd_revoke(store: &TrustStore, file: &Path, json: bool) -> Result<u8> {
 fn cmd_revoke_key(store: &TrustStore, key_id: &str, json: bool) -> Result<u8> {
     require_init(store)?;
     // Refuse before prompting if the store cannot be built on.
-    store.integrity()?;
+    verified_store(store)?;
     let own = crypto::key_id(&store.load_public()?);
     let mut summary = format!(
         "You are about to revoke an authority. Every document it signed stops being trusted, in every location:\n  key id : {key_id}"
@@ -1576,6 +2013,7 @@ fn cmd_revoke_key(store: &TrustStore, key_id: &str, json: bool) -> Result<u8> {
     }
     let key = unlock(store)?;
     let added = store.revoke_key(&key, key_id, now()?)?;
+    anchor_reminder(store);
     log_event(
         store,
         "revoke-key",
@@ -1651,7 +2089,7 @@ fn cmd_authority(store: &TrustStore, action: AuthorityAction, json: bool) -> Res
                     .to_owned(),
             };
             let target = authority_file_name(&name)?;
-            store.integrity()?;
+            verified_store(store)?;
             let summary = format!(
                 "You are about to TRUST another authority: every document it signs will verify as TRUSTED on this machine.\n  key id : {}\n  name   : {target}\n  source : {}\nOnly continue if you got this key from its owner through a channel you trust.",
                 crypto::key_id(&new_key),
@@ -1662,6 +2100,7 @@ fn cmd_authority(store: &TrustStore, action: AuthorityAction, json: bool) -> Res
             }
             let key = unlock(store)?;
             let key_id = store.add_authority(&key, &name, &text)?;
+            anchor_reminder(store);
             log_event(
                 store,
                 "authority-add",
@@ -1675,7 +2114,7 @@ fn cmd_authority(store: &TrustStore, action: AuthorityAction, json: bool) -> Res
             Ok(0)
         }
         AuthorityAction::Remove { selector } => {
-            store.integrity()?;
+            verified_store(store)?;
             let matched: Vec<_> = store
                 .list_authorities()?
                 .into_iter()
@@ -1704,6 +2143,7 @@ fn cmd_authority(store: &TrustStore, action: AuthorityAction, json: bool) -> Res
             }
             let key = unlock(store)?;
             let key_id = store.remove_authority(&key, &selector)?;
+            anchor_reminder(store);
             log_event(store, "authority-remove", json!({ "key_id": key_id }));
             if json {
                 println!("{}", json!({ "key_id": key_id, "removed": true }));
@@ -1713,6 +2153,288 @@ fn cmd_authority(store: &TrustStore, action: AuthorityAction, json: bool) -> Res
             Ok(0)
         }
     }
+}
+
+#[cfg(feature = "oms")]
+fn publisher_key_id(method: &Method) -> Result<Option<String>> {
+    crate::oms::publisher_key_id(method).map_err(Error::Config)
+}
+
+#[cfg(not(feature = "oms"))]
+fn publisher_key_id(_: &Method) -> Result<Option<String>> {
+    Ok(None)
+}
+
+/// What the operator should compare before trusting a publisher. Fails if this
+/// build cannot use it.
+fn describe_method(method: &Method) -> Result<String> {
+    match method {
+        Method::Sigstore { identity, issuer } => {
+            ExternalFormat::Sigstore.require()?;
+            Ok(format!("  identity: {identity}\n  issuer  : {issuer}"))
+        }
+        Method::Key { .. } => {
+            ExternalFormat::Oms.require()?;
+            let id = publisher_key_id(method)?.unwrap_or_default();
+            Ok(format!("  key id  : {id}"))
+        }
+        #[cfg(feature = "oms")]
+        Method::Certificate { ca } => {
+            let ca = crate::oms::describe_ca(ca).map_err(Error::Refused)?;
+            let expired = if now()? > ca.not_after {
+                "\n  THIS CERTIFICATE HAS EXPIRED: nothing signed under it will be TRUSTED."
+            } else {
+                ""
+            };
+            Ok(format!(
+                "  CA      : {}\n  key id  : {}{expired}",
+                ca.subject.escape_debug(),
+                ca.key_id
+            ))
+        }
+        #[cfg(not(feature = "oms"))]
+        Method::Certificate { .. } => {
+            ExternalFormat::Oms.require()?;
+            Ok(String::new())
+        }
+    }
+}
+
+fn read_small_text(file: &Path, max: u64) -> Result<String> {
+    let meta = std::fs::metadata(file).map_err(|e| Error::io(file, e))?;
+    if !meta.is_file() || meta.len() > max {
+        return Err(Error::Refused(format!(
+            "{} is not a file of the expected kind",
+            file.display()
+        )));
+    }
+    std::fs::read_to_string(file).map_err(|e| Error::io(file, e))
+}
+
+/// A scope as the operator types it: `under:` takes any existing folder and is
+/// stored as its real path.
+fn typed_scope(text: &str) -> Result<PublisherScope> {
+    let Some(dir) = text.strip_prefix("under:") else {
+        return PublisherScope::parse(text);
+    };
+    let real = Path::new(dir)
+        .canonicalize()
+        .map_err(|e| Error::io(Path::new(dir), e))?;
+    let real = real
+        .to_str()
+        .ok_or_else(|| Error::Refused("the scope path is not valid UTF-8".into()))?;
+    PublisherScope::parse(&format!("under:{real}"))
+}
+
+fn cmd_publisher(store: &TrustStore, action: PublisherAction, json: bool) -> Result<u8> {
+    require_init(store)?;
+    match action {
+        PublisherAction::List => cmd_publisher_list(store, json),
+        PublisherAction::Add {
+            name,
+            key,
+            ca,
+            identity,
+            issuer,
+            scope,
+        } => {
+            let method = match (key, ca, identity, issuer) {
+                (Some(file), None, None, None) => Method::Key {
+                    public_key: read_small_text(&file, 16 * 1024)?,
+                },
+                (None, Some(file), None, None) => Method::Certificate {
+                    ca: read_small_text(&file, 64 * 1024)?,
+                },
+                (None, None, Some(identity), Some(issuer)) => Method::Sigstore { identity, issuer },
+                _ => {
+                    return Err(Error::Refused(
+                        "give --key, --ca, or --identity with --issuer".into(),
+                    ));
+                }
+            };
+            let scope = scope
+                .iter()
+                .map(|s| typed_scope(s))
+                .collect::<Result<_>>()?;
+            let publisher = Publisher::new(&name, method, scope)?;
+            let who = describe_method(&publisher.method)?;
+            let key_id = publisher_key_id(&publisher.method)?;
+            verified_store(store)?;
+            if let Some(id) = &key_id
+                && store.load_external()?.revocations.key_revoked(id)
+            {
+                return Err(Error::Refused(format!(
+                    "{id} is on the revocation list; adding it would not make it trusted"
+                )));
+            }
+            let scopes: Vec<String> = publisher.scope.iter().map(PublisherScope::render).collect();
+            let every = match publisher.method {
+                Method::Certificate { .. } => {
+                    "\n  Trusts EVERY signing certificate this CA issues, now or later."
+                }
+                _ => "",
+            };
+            let summary = format!(
+                "You are about to TRUST a publisher: what it signs will verify as TRUSTED within its scope.\n  name    : {name}\n  method  : {}\n{who}{every}\n  scope   : {}\nOnly continue if you got this from the publisher through a channel you trust.",
+                publisher.method.as_str(),
+                scopes.join(", ")
+            );
+            if !confirm(&summary)? {
+                return Err(Error::Refused("nothing was added".into()));
+            }
+            let key = unlock(store)?;
+            store.add_publisher(&key, &publisher)?;
+            anchor_reminder(store);
+            let method = publisher.method.as_str();
+            let details =
+                json!({ "name": name, "method": method, "key_id": key_id, "scope": scopes });
+            log_event(store, "publisher-add", details.clone());
+            if json {
+                println!("{details}");
+            } else {
+                println!("Now trusting publisher {name} for {}", scopes.join(", "));
+                if method == "sigstore" && store.load_external()?.sigstore_root.is_none() {
+                    println!(
+                        "Nothing verifies with it yet: import the Sigstore root with `heim publisher sigstore-root <trusted_root.json>`."
+                    );
+                }
+            }
+            Ok(0)
+        }
+        PublisherAction::Remove { name } => {
+            verified_store(store)?;
+            let external = store.load_external()?;
+            let Some(found) = external.publishers.iter().find(|p| p.name == name) else {
+                return Err(Error::Refused(format!("no publisher is named `{name}`")));
+            };
+            let summary = format!(
+                "You are about to stop trusting publisher {name} ({}).\nWhat only it signed will no longer verify.",
+                found.method.as_str()
+            );
+            if !confirm(&summary)? {
+                return Err(Error::Refused("nothing was removed".into()));
+            }
+            let key = unlock(store)?;
+            store.remove_publisher(&key, &name)?;
+            anchor_reminder(store);
+            log_event(store, "publisher-remove", json!({ "name": name }));
+            if json {
+                println!("{}", json!({ "name": name, "removed": true }));
+            } else {
+                println!("No longer trusting publisher {name}");
+            }
+            Ok(0)
+        }
+        PublisherAction::SigstoreRoot { file, max_age_days } => {
+            cmd_sigstore_root(store, &file, max_age_days, json)
+        }
+    }
+}
+
+fn cmd_publisher_list(store: &TrustStore, json: bool) -> Result<u8> {
+    // Only what a verification would use: a store that fails its checks is an
+    // error, not a list.
+    let external = store.load_external()?;
+    let ts = now()?;
+    let mut rows = Vec::new();
+    for p in &external.publishers {
+        let key_id = publisher_key_id(&p.method).ok().flatten();
+        let revoked = key_id
+            .as_ref()
+            .is_some_and(|id| external.revocations.key_revoked(id));
+        let (identity, issuer) = match &p.method {
+            Method::Sigstore { identity, issuer } => (Some(identity), Some(issuer)),
+            _ => (None, None),
+        };
+        rows.push(json!({
+            "name": p.name,
+            "method": p.method.as_str(),
+            "key_id": key_id,
+            "identity": identity,
+            "issuer": issuer,
+            "scope": p.scope.iter().map(PublisherScope::render).collect::<Vec<_>>(),
+            "revoked": revoked,
+        }));
+    }
+    let root = external.sigstore_root.as_ref().map(|r| {
+        json!({
+            "imported_at": r.imported_at,
+            "max_age_days": r.max_age_days,
+            "problem": r.check_fresh(ts).err(),
+        })
+    });
+    if json {
+        println!("{}", json!({ "publishers": rows, "sigstore_root": root }));
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        println!("No publishers. Only native signatures can be TRUSTED.");
+    }
+    for (p, row) in external.publishers.iter().zip(&rows) {
+        let who = [&row["key_id"], &row["identity"], &row["issuer"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("  ");
+        let scopes: Vec<String> = p.scope.iter().map(PublisherScope::render).collect();
+        let flag = if row["revoked"] == true {
+            "  REVOKED"
+        } else {
+            ""
+        };
+        println!("{}  {}  {who}{flag}", p.name, p.method.as_str());
+        println!("  scope: {}", scopes.join(", "));
+    }
+    if let Some(r) = &external.sigstore_root {
+        println!(
+            "Sigstore root: {}",
+            r.check_fresh(ts).err().unwrap_or_else(|| format!(
+                "imported {} day(s) ago, good for {}",
+                (ts - r.imported_at) / 86_400,
+                r.max_age_days
+            ))
+        );
+    }
+    Ok(0)
+}
+
+#[cfg(not(feature = "sigstore"))]
+fn cmd_sigstore_root(_: &TrustStore, _: &Path, _: u32, _: bool) -> Result<u8> {
+    ExternalFormat::Sigstore.require().map(|()| 1)
+}
+
+#[cfg(feature = "sigstore")]
+fn cmd_sigstore_root(store: &TrustStore, file: &Path, max_age_days: u32, json: bool) -> Result<u8> {
+    let text = read_small_text(file, 1024 * 1024)?;
+    let info = crate::sigstore::describe_root(&text).map_err(Error::Refused)?;
+    let digest = crypto::sha256_hex(text.as_bytes());
+    let root = crate::publisher::SigstoreRoot::new(text, now()?, max_age_days)?;
+    verified_store(store)?;
+    let summary = format!(
+        "You are about to {} the Sigstore trusted root. It decides which certificate authorities and logs are believed for every Sigstore publisher.\n  file    : {}\n  sha256  : {digest}\n  contains: {} certificate authority(ies), {} transparency log(s)\n  limit   : {max_age_days} days, then it must be imported again\nOnly continue if this file came from a Sigstore client that checked its signatures.",
+        if store.load_external()?.sigstore_root.is_some() {
+            "REPLACE"
+        } else {
+            "import"
+        },
+        file.display(),
+        info.certificate_authorities,
+        info.transparency_logs,
+    );
+    if !confirm(&summary)? {
+        return Err(Error::Refused("nothing was imported".into()));
+    }
+    let key = unlock(store)?;
+    store.set_sigstore_root(&key, &root)?;
+    anchor_reminder(store);
+    let details = json!({ "sha256": digest, "max_age_days": max_age_days });
+    log_event(store, "sigstore-root", details.clone());
+    if json {
+        println!("{details}");
+    } else {
+        println!("Sigstore trusted root imported.");
+    }
+    Ok(0)
 }
 
 fn trust_state_of(store: &TrustStore, path: &Path) -> String {
@@ -1805,7 +2527,14 @@ fn cmd_scan(
     // Scanning needs no trust store; when there is a usable one, the trust
     // state of each file is shown for information.
     let verifier = if store.is_initialized() {
-        now().and_then(|ts| Verifier::from_store(store, ts)).ok()
+        match now().and_then(|ts| Verifier::from_store(store, ts)) {
+            Ok(v) => Some(v),
+            Err(e @ Error::Anchor(_)) => {
+                eprintln!("warning: {e}");
+                None
+            }
+            Err(_) => None,
+        }
     } else {
         None
     };
@@ -2012,7 +2741,9 @@ fn cmd_store(store: &TrustStore, action: StoreAction, json: bool) -> Result<u8> 
         StoreAction::Seal => {
             require_terminal()?;
             let snapshot = store.read_snapshot()?;
-            let key_id = crypto::key_id(&store.load_public()?);
+            let public = store.load_public()?;
+            store.check_seal(&public)?;
+            let key_id = crypto::key_id(&public);
             let revocations = store.load_revocations()?;
             let mut summary = format!(
                 "You are about to sign the current contents of the trust store as the truth:\n  authority   : {key_id}\n  revocations : {} key(s), {} document(s)\n  authorities : {} file(s)",
@@ -2038,6 +2769,7 @@ fn cmd_store(store: &TrustStore, action: StoreAction, json: bool) -> Result<u8> 
             }
             let key = unlock(store)?;
             let sequence = store.seal(&key)?;
+            anchor_reminder(store);
             log_event(
                 store,
                 "store-seal",

@@ -8,6 +8,7 @@ store, exported once and committed or shipped with the repository:
 .heimdall/trust/
   public.key          the signing authority's public key
   authorities/*.pub   other authorities (teammates), if any
+  authorities/*.publisher, sigstore.root   signers in other formats, if any
   revocations.json    what has been revoked
   manifest            all of the above, signed by the authority
 ```
@@ -57,8 +58,8 @@ Keep the pin where a change to the repository cannot also change it:
 A bundle is a snapshot. A document revoked after the export is still TRUSTED to a CI that
 holds the old bundle. So:
 
-- run `heim bundle export .heimdall` again after every `revoke`, `authority add|remove`
-  or `store seal`, and commit it;
+- run `heim bundle export .heimdall` again after every `revoke`, `authority add|remove`,
+  `publisher` change or `store seal`, and commit it;
 - raise `--min-sequence` to the new sequence (also from a CI variable): a runner given an
   older bundle then fails instead of trusting stale data.
 
@@ -84,6 +85,18 @@ endings (a signature covers bytes; a converted file is TAMPERED):
 *.md  -text
 *.sig text eol=lf
 ```
+
+### Skills signed with other tools
+
+Install with `--features sigstore` and name the formats to accept. The publishers and the
+Sigstore root come from the bundle, so the runner needs no other setup:
+
+```sh
+heim audit . --format native,oms --bundle .heimdall --pin "$HEIMDALL_PIN"
+```
+
+The Sigstore root in the bundle goes stale too: import a new one and export again before
+its limit, or verification fails. See [FORMATS.md](FORMATS.md).
 
 ## GitLab CI
 
