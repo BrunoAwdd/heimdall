@@ -1297,7 +1297,7 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                     (st, trust)
                 }
             };
-            json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust, "legacy": has_legacy(a), "on_change": approve::hook_state(store, &a.name) })
+            json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust, "legacy": has_legacy(a), "on_change": approve::hook_state(store, &a.name), "hook_trusted": approve::hook_trusted(store, &a.name) })
         })
         .collect();
     let anchor = if initialized {
@@ -1561,12 +1561,11 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                 a["target"].as_str().unwrap_or(""),
                 a["skill"].as_str().unwrap_or(""),
                 a["skill_trust"].as_str().unwrap_or(""),
-                match (a["on_change"].as_str(), a["agent"].as_str()) {
+                match (a["on_change"].as_str(), a["hook_trusted"].as_bool()) {
                     (None, _) => String::new(),
-                    // heim cannot tell whether that was done.
-                    (Some(s), Some("codex")) => {
-                        format!("; on a change: {s}, once you trust it with /hooks in Codex")
-                    }
+                    (Some(s), Some(false)) => format!(
+                        "; on a change: NOTHING yet ({s} once you trust it: open Codex and type /hooks)"
+                    ),
                     (Some(s), _) => format!("; on a change: {s}"),
                 }
             );

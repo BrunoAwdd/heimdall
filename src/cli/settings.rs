@@ -10,6 +10,7 @@ enum Item {
     Block {
         agent: &'static str,
         state: Option<&'static str>,
+        trusted: Option<bool>,
     },
     Expiry(Option<u64>),
 }
@@ -17,8 +18,11 @@ enum Item {
 impl Item {
     fn value(&self) -> String {
         match self {
-            Item::Block { state, .. } => match state {
+            Item::Block { state, trusted, .. } => match state {
                 Some("enforced") => "on, set by an administrator".into(),
+                Some("blocks") if *trusted == Some(false) => {
+                    "on, but Codex skips it until you trust it: open Codex and type /hooks".into()
+                }
                 Some("blocks") => "on".into(),
                 _ => "off".into(),
             },
@@ -42,6 +46,7 @@ fn items(store: &TrustStore) -> Result<Vec<Item>> {
         .map(|agent| Item::Block {
             agent,
             state: approve::hook_state(store, agent),
+            trusted: approve::hook_trusted(store, agent),
         })
         .collect();
     items.push(Item::Expiry(expiry));
@@ -55,7 +60,7 @@ pub(super) fn config(store: &TrustStore, json: bool) -> Result<u8> {
         let mut days = None;
         for item in items(store)? {
             match item {
-                Item::Block { agent, state } => {
+                Item::Block { agent, state, .. } => {
                     let on = matches!(state, Some("blocks" | "enforced"));
                     block.insert(agent.to_owned(), json!(on));
                 }
@@ -103,25 +108,11 @@ fn print(items: &[Item]) {
          Off, heim still tells you.\n  \
          signatures last: for `heim sign`, when you do not say how long."
     );
-    let codex = |i: &Item| {
-        matches!(
-            i,
-            Item::Block {
-                agent: "codex",
-                state: Some("blocks")
-            }
-        )
-    };
-    if items.iter().any(codex) {
-        println!(
-            "  codex: blocks only after you trust the check there; open Codex and type /hooks."
-        );
-    }
 }
 
 fn change(store: &TrustStore, item: &Item) -> Result<()> {
     match item {
-        Item::Block { agent, state } => match state {
+        Item::Block { agent, state, .. } => match state {
             Some("enforced") => Err(Error::Refused(format!(
                 "an administrator set this up for {agent}; only they can change it"
             ))),

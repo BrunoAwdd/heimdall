@@ -400,7 +400,12 @@ and the agent is told to send you to `heim changes` and `heim approve`. It stays
 `--block=claude` and `--no-block=codex` are for the agents you name, separated by commas; the others stay as they are.
 `--no-block` approves nothing, so you can always go back to work first and look at the change later.
 `heim status` shows `on a change: blocks`. Codex runs the check only after you trust it: open Codex and type `/hooks`. Until then it
-skips the check without a word, and `heim` cannot see that.
+skips the check without a word, and `heim status` says so. After an update that changes the check, Codex wants to be asked again;
+`heim` cannot see that. Trusting it is not a change that you have to approve.
+
+Agents also update files of their own. Codex writes the skills it comes with to `~/.codex/skills/.system`, so a new version of
+Codex can stop your agents until you have looked and run `heim approve`. `heim` does not make an exception for that folder, because
+any program that runs as you can write there too.
 
 **What it stops:** a skill, plugin or instruction file that changed can still talk to the agent, but the agent cannot act
 on it. In Claude Code, a change that takes the check out of `settings.json` during a session is not loaded either.

@@ -358,6 +358,44 @@ pub fn blocking_programs(host: &Host, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the user trusted every hook of heim in Codex, which skips the others
+/// without a word. `config` is its `config.toml`, where it writes that as
+/// `[hooks.state."<file>:pre_tool_use:<entry>:<hook>"]`, with a digest of the
+/// hook. How that is computed is not documented, so a hook that changed after it
+/// was trusted is not noticed here. `None` when nothing can be said.
+pub fn codex_trust(file: &Path, text: &str, config: &str) -> Option<bool> {
+    let settings: Value = serde_json::from_str(text).ok()?;
+    let config: toml::Table = toml::from_str(config).ok()?;
+    let state = config.get("hooks").and_then(|h| h.get("state"));
+    let same = |s: &str| match cfg!(windows) {
+        true => s
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+            .to_lowercase(),
+        false => s.to_owned(),
+    };
+    let file = same(file.to_str()?);
+    let trusted = |event: &str, index: usize| {
+        let wanted = format!("{file}:{event}:{index}:0");
+        let mut all = state.and_then(|s| s.as_table()).into_iter().flatten();
+        all.any(|(name, entry)| {
+            same(name) == wanted
+                && entry.get("trusted_hash").is_some()
+                && entry.get("enabled").and_then(|e| e.as_bool()) != Some(false)
+        })
+    };
+    let mut ours = Vec::new();
+    for (event, name) in [
+        ("SessionStart", "session_start"),
+        ("PreToolUse", "pre_tool_use"),
+    ] {
+        let entries = settings["hooks"][event].as_array().into_iter().flatten();
+        let entries = entries.enumerate().filter(|(_, e)| is_ours(e));
+        ours.extend(entries.map(|(i, _)| trusted(name, i)));
+    }
+    (!ours.is_empty()).then(|| ours.iter().all(|t| *t))
+}
+
 fn has(settings: &Value, event: &str, entry: &str) -> bool {
     let wanted: Value = serde_json::from_str(entry).unwrap_or_default();
     all_entries(settings).any(|(e, v)| e == event && *v == wanted)
@@ -632,5 +670,31 @@ mod tests {
         ] {
             assert!(set(&HOSTS[0], text, HEIM, false).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_hook_that_codex_was_not_told_to_trust_is_noticed() {
+        let codex = Host::of("codex").unwrap();
+        let file = Path::new("/home/u/.codex/hooks.json");
+        let text = set(codex, "", "/bin/heim", true).unwrap();
+        let entry = |event: &str, more: &str| {
+            format!(
+                "[hooks.state.\"/home/u/.codex/hooks.json:{event}:0:0\"]\ntrusted_hash = \"sha256:00\"\n{more}"
+            )
+        };
+        let (start, action) = (entry("session_start", ""), entry("pre_tool_use", ""));
+        let check = |config: &str| codex_trust(file, &text, config);
+        assert_eq!(check(""), Some(false));
+        assert_eq!(check("[hooks.state]\n"), Some(false));
+        // Only the one that warns.
+        assert_eq!(check(&start), Some(false));
+        assert_eq!(check(&format!("{start}{action}")), Some(true));
+        let off = entry("pre_tool_use", "enabled = false\n");
+        assert_eq!(check(&format!("{start}{off}")), Some(false));
+        // The trust in the hooks of a project is not for this file.
+        let other = format!("{start}{action}").replace("/home/u/", "/home/u/p/");
+        assert_eq!(check(&other), Some(false));
+        assert_eq!(check("not toml ["), None);
+        assert_eq!(codex_trust(file, "{}", &start), None);
     }
 }

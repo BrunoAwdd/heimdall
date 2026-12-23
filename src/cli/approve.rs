@@ -232,7 +232,11 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
         // Anything else would be shown as a failure of the hook.
         return Ok(0);
     }
-    finish(since, json)
+    let done = finish(since, json);
+    if !json && hook_trusted(store, "codex") == Some(false) {
+        println!("Codex skips the check of heim until you trust it: open Codex and type /hooks.");
+    }
+    done
 }
 
 fn finish(since: Since, json: bool) -> Result<u8> {
@@ -661,6 +665,18 @@ pub(super) fn hook_state(store: &TrustStore, agent: &str) -> Option<&'static str
     let text = policy::read_existing(&policy::resolve(&path)).ok()??;
     let mode = hook::mode(host, &text, &own_program(host).ok()?);
     (mode != hook::Mode::None).then_some(mode.as_str())
+}
+
+/// Whether Codex runs the hooks of heim; `None` for the other agents, which do
+/// not ask, and when it cannot be told.
+pub(super) fn hook_trusted(store: &TrustStore, agent: &str) -> Option<bool> {
+    let (_, path) = hosts(store)
+        .into_iter()
+        .find(|(h, _)| h.agent == agent && agent == "codex")?;
+    let text = policy::read_existing(&policy::resolve(&path)).ok()??;
+    let config = path.with_file_name("config.toml");
+    let config = policy::read_existing(&policy::resolve(&config)).ok()?;
+    hook::codex_trust(&path, &text, &config.unwrap_or_default())
 }
 
 /// Whether the settings in `folder` start heim before every action, and only

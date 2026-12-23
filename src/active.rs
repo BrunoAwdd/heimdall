@@ -186,13 +186,51 @@ fn visit(value: &Value, at: &mut Vec<String>, inside: bool, out: &mut Vec<Active
 /// It holds what the file holds, tokens included: only ever hash it.
 pub fn fingerprint(path: &Path, text: &str) -> Option<zeroize::Zeroizing<String>> {
     let toml = path.extension().is_some_and(|e| e == "toml");
-    let root: Value = match toml {
+    let mut root: Value = match toml {
         true => toml::from_str(text).ok()?,
         false => serde_json::from_str(&without_comments(text)).ok()?,
     };
+    if toml {
+        drop_own_trust(path, &mut root);
+    }
     let mut out = zeroize::Zeroizing::new(String::new());
     collect(&root, "", &mut out);
     Some(out)
+}
+
+/// Codex notes in `config.toml` which hooks the user trusted. For the hooks in
+/// the files next to it that says nothing new: those files are compared
+/// themselves. It would make the user approve again for having trusted the
+/// check of heim. Trust in the hooks of a project, or a hook that is switched
+/// off, still counts.
+fn drop_own_trust(path: &Path, root: &mut Value) {
+    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(state) = hooks.get_mut("state").and_then(Value::as_object_mut) {
+        state.retain(|name, entry| {
+            // `<file>:<event>:<entry>:<hook>`
+            let file = name.rsplitn(4, ':').nth(3).map(Path::new);
+            let own = file.is_some_and(|f| {
+                f.parent() == path.parent()
+                    && f.file_name()
+                        .is_some_and(|n| n == "hooks.json" || n == "config.toml")
+            });
+            let only_trust = entry.as_object().is_some_and(|e| {
+                e.iter()
+                    .all(|(k, v)| k == "trusted_hash" || (k == "enabled" && *v == true))
+            });
+            !(own && only_trust)
+        });
+        if state.is_empty() {
+            hooks.remove("state");
+        }
+    }
+    if hooks.is_empty()
+        && let Some(root) = root.as_object_mut()
+    {
+        root.remove("hooks");
+    }
 }
 
 fn collect(value: &Value, at: &str, out: &mut String) {
@@ -448,5 +486,30 @@ mod tests {
             assert!(!found.contains("hunter2"), "{command}: {found}");
             assert!(found.contains("srv"));
         }
+    }
+
+    #[test]
+    fn trusting_a_hook_in_codex_is_not_a_change_of_its_settings() {
+        let file = std::env::temp_dir().join("u").join("config.toml");
+        let print = |text: &str| fingerprint(&file, text).unwrap().to_string();
+        let entry = |of: &Path, more: &str| {
+            let name = toml::Value::from(format!("{}:pre_tool_use:0:0", of.display()));
+            format!("[hooks.state.{name}]\ntrusted_hash = \"sha256:00\"\n{more}")
+        };
+        let own = file.with_file_name("hooks.json");
+        let base = "notify = [\"a\"]\n";
+        let with = |entry: String| print(&format!("{base}[hooks.state]\n{entry}"));
+        assert_eq!(with(String::new()), print(base));
+        assert_eq!(with(entry(&own, "")), print(base));
+        assert_eq!(with(entry(&own, "enabled = true\n")), print(base));
+        assert_ne!(with(entry(&own, "enabled = false\n")), print(base));
+        // A project is not in the list, so nothing else would tell.
+        let project = own.with_file_name("p").join("hooks.json");
+        assert_ne!(with(entry(&project, "")), print(base));
+        let hook = "[[hooks.PreToolUse]]\nhooks = [{type = \"command\", command = \"x\"}]\n";
+        assert_ne!(
+            print(&format!("{base}{hook}{}", entry(&own, ""))),
+            print(base)
+        );
     }
 }
