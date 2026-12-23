@@ -144,6 +144,7 @@ fn run(env: &Env, bin_dir: &Path, args: &[&str]) -> std::process::Output {
         .args(args)
         .current_dir(&env.work)
         .env("HOME", &env.home)
+        .env_remove("APPDATA")
         .env("PATH", path)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")

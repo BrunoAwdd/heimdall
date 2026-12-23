@@ -99,6 +99,7 @@ pub fn heim(env: &Env, args: &[&str]) -> Output {
     c.args(args)
         .current_dir(&env.work)
         .env("HOME", &env.home)
+        .env_remove("APPDATA")
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap()

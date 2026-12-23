@@ -198,6 +198,7 @@ fn an_agent_found_on_path_counts_as_in_use() {
     let out = Command::new(env!("CARGO_BIN_EXE_heim"))
         .args(["install", "--agent", "auto"])
         .env("HOME", &env.home)
+        .env_remove("APPDATA")
         .env("PATH", &bin)
         .env_remove("XDG_CONFIG_HOME")
         .output()
