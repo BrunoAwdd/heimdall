@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+use crate::anchor::AnchorSource;
 use crate::config::Config;
 use crate::crypto;
 use crate::error::{Error, Result};
@@ -38,6 +39,9 @@ pub struct Paths {
     pub codex_dir: PathBuf,
     /// `%APPDATA%` on Windows (where Goose keeps its configuration); `None` elsewhere.
     pub app_data: Option<PathBuf>,
+    /// The root-owned anchor to hold the store against. Set from the system by
+    /// [`Paths::from_env`]; `None` for explicit paths and bundles.
+    pub anchor: Option<AnchorSource>,
 }
 
 fn absolute_env(value: Option<String>) -> Option<PathBuf> {
@@ -65,6 +69,7 @@ impl Paths {
             claude_dir: absolute_env(claude_config_dir).unwrap_or_else(|| home.join(".claude")),
             codex_dir: absolute_env(codex_home).unwrap_or_else(|| home.join(".codex")),
             app_data: None,
+            anchor: None,
         }
     }
 
@@ -88,6 +93,7 @@ impl Paths {
         if cfg!(windows) {
             paths.app_data = absolute_env(std::env::var("APPDATA").ok());
         }
+        paths.anchor = Some(AnchorSource::system()?);
         Ok(paths)
     }
 
@@ -102,6 +108,7 @@ impl Paths {
             claude_dir: dir.join("unused"),
             codex_dir: dir.join("unused"),
             app_data: None,
+            anchor: None,
         }
     }
 
@@ -250,6 +257,23 @@ impl Revocations {
         let wanted = format!("sha256:{hex_digest}");
         self.documents.iter().any(|d| d.digest == wanted)
     }
+}
+
+/// The state of the anchor for one store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnchorStatus {
+    /// No anchor: replacing the authority or rolling the store back is not
+    /// detected.
+    Absent,
+    Active {
+        /// `None` when the store itself does not verify.
+        min_sequence: Option<u64>,
+        /// Seals made since the anchor was last raised: a rollback within that
+        /// range is not detected.
+        behind_by: u64,
+    },
+    /// The anchor cannot be believed, or it rejects this store.
+    Failed(String),
 }
 
 pub struct TrustStore {
@@ -539,11 +563,57 @@ impl TrustStore {
         Self::check_snapshot(&snapshot, self.read_manifest_text()?.as_deref())
     }
 
-    /// The authorities and revocations of a store whose manifest verified. The
-    /// bytes that were checked are the bytes that are parsed.
+    /// Holds a verified manifest against the anchor, when there is one.
+    pub fn check_anchor(&self, manifest: &Manifest) -> Result<()> {
+        let Some(source) = &self.paths.anchor else {
+            return Ok(());
+        };
+        match source.load()? {
+            None => Ok(()),
+            Some(anchor) => anchor
+                .check(&manifest.authority, manifest.sequence)
+                .map_err(Error::Anchor),
+        }
+    }
+
+    /// How this store stands against the anchor. For reports: the checks that
+    /// decide trust are in [`TrustStore::load_verified`].
+    pub fn anchor_status(&self) -> AnchorStatus {
+        let Some(source) = &self.paths.anchor else {
+            return AnchorStatus::Absent;
+        };
+        let anchor = match source.load() {
+            Ok(None) => return AnchorStatus::Absent,
+            Ok(Some(anchor)) => anchor,
+            Err(e) => return AnchorStatus::Failed(e.to_string()),
+        };
+        // A store that fails its own check is reported as such; only the
+        // anchor itself is judged here.
+        let Ok(manifest) = self.integrity() else {
+            return AnchorStatus::Active {
+                behind_by: 0,
+                min_sequence: None,
+            };
+        };
+        match anchor.check(&manifest.authority, manifest.sequence) {
+            Err(why) => AnchorStatus::Failed(Error::Anchor(why).to_string()),
+            Ok(()) => {
+                let min = anchor.entry(&manifest.authority).map(|e| e.min_sequence);
+                AnchorStatus::Active {
+                    behind_by: min.map_or(0, |m| manifest.sequence - m),
+                    min_sequence: min,
+                }
+            }
+        }
+    }
+
+    /// The authorities and revocations of a store whose manifest verified and
+    /// that the anchor accepts. The bytes that were checked are the bytes that
+    /// are parsed.
     pub fn load_verified(&self) -> Result<(HashMap<String, VerifyingKey>, Revocations)> {
         let snapshot = self.read_snapshot()?;
-        Self::check_snapshot(&snapshot, self.read_manifest_text()?.as_deref())?;
+        let manifest = Self::check_snapshot(&snapshot, self.read_manifest_text()?.as_deref())?;
+        self.check_anchor(&manifest)?;
         Ok((
             parse_authorities(&snapshot)?,
             parse_revocations(snapshot.revocations.as_deref())?,
@@ -559,6 +629,7 @@ impl TrustStore {
         let snapshot = self.read_snapshot()?;
         let text = self.read_manifest_text()?;
         let manifest = Self::check_snapshot(&snapshot, text.as_deref())?;
+        self.check_anchor(&manifest)?;
         parse_authorities(&snapshot)?;
         parse_revocations(snapshot.revocations.as_deref())?;
         let public = crypto::decode_public_key(&String::from_utf8_lossy(&snapshot.public_key))?;
@@ -682,18 +753,50 @@ impl TrustStore {
         let snapshot = self.read_snapshot()?;
         parse_authorities(&snapshot)?;
         parse_revocations(snapshot.revocations.as_deref())?;
-        let previous = self
+        let last = self
             .read_manifest_text()
             .ok()
             .flatten()
-            .and_then(|t| Manifest::parse(&t).ok())
-            .map_or(0, |m| m.sequence);
+            .and_then(|t| Manifest::parse(&t).ok());
+        let previous = last.as_ref().map_or(0, |m| m.sequence);
+        self.check_seal(&key.verifying_key())?;
         let sequence = previous.saturating_add(1);
         let manifest = snapshot
             .describe(sequence, &crypto::key_id(&key.verifying_key()))
             .sign(key);
         write_atomic(&self.paths.manifest(), manifest.to_text().as_bytes(), 0o644)?;
         Ok(sequence)
+    }
+
+    /// Whether the authority `public` may seal the store as it is. With an
+    /// anchor, never build on a store older than it allows, or on one whose
+    /// history is gone: sealing would bless a rollback.
+    pub fn check_seal(&self, public: &VerifyingKey) -> Result<()> {
+        let Some(source) = &self.paths.anchor else {
+            return Ok(());
+        };
+        let Some(anchor) = source.load()? else {
+            return Ok(());
+        };
+        let Some(entry) = anchor.entry(&crypto::key_id(public)) else {
+            return Ok(());
+        };
+        // Only a sequence this authority really signed counts.
+        let signed = self
+            .read_manifest_text()
+            .ok()
+            .flatten()
+            .and_then(|t| Manifest::parse(&t).ok())
+            .filter(|m| crypto::verify(public, &m.signed_message(), &m.signature))
+            .map_or(0, |m| m.sequence);
+        if signed < entry.min_sequence {
+            return Err(Error::Anchor(format!(
+                "the last sealed sequence is {signed}, older than the anchored {}; refusing to seal it. Check trust/ (above all revocations.json); if it is what you want, lower min_sequence in {} first",
+                entry.min_sequence,
+                source.path.display()
+            )));
+        }
+        Ok(())
     }
 
     /// Every key allowed to authorize documents, indexed by key id. Reads the

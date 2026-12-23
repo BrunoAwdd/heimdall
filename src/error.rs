@@ -26,6 +26,8 @@ pub enum Error {
     Entropy(String),
     #[error("trust store integrity check failed: {0}")]
     StoreIntegrity(String),
+    #[error("anchor check failed: {0}")]
+    Anchor(String),
     #[error("{0}")]
     Refused(String),
 }

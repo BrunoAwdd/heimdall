@@ -116,6 +116,7 @@ Later, `heim status --json` has a `next_steps` list for you or your agent.
 | **An antivirus for markdown** | `heim scan <folder>` triages every `.md` (read-only: nothing is installed, executed or followed) and `--ask claude` has your own agent, started with no tools, judge the flagged ones. No model is built in. |
 | **Reviewing hostile text safely** | `heim review <file>` prints the document as framed, escaped data plus a fixed-rule risk scan, so an agent can analyse it without being injected by it. |
 | **A trust store that notices tampering** | Keys, authorities and revocations are covered by a signed manifest; drop in a `.pub` or delete a revocation and everything fails closed until you look. |
+| **An optional root anchor** | `heim anchor` shows how to pin your key and a minimum sequence in a file only an administrator can write, so a replaced authority or a rolled-back store fails too. Without root, everything works as before. |
 | **Revocation** | Revoke one document version or a whole key. |
 | **CI and teams** | `heim bundle export` writes the public half; CI verifies with `heim audit . --bundle .heimdall --pin <key id>`, with no key and no home folder. See [docs/CI.md](docs/CI.md). |
 | **Nine agents, any other by file** | Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, Windsurf, Goose, Amp, Grok; `install --file` for anything that reads a markdown file. |

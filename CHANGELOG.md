@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Optional anchor** (#4): a root-owned file (`/etc/heimdall/anchor`, on Windows
+  `%ProgramData%\heimdall\anchor`) listing your authority and a minimum manifest sequence.
+  With it, a replaced authority or a rolled-back trust store is an error; without it nothing
+  changes. `heim anchor` checks and prints the commands to set it up; `status` reports the
+  mode. On Windows this adds the `windows-sys` dependency to read owners and access lists.
 - **Fixed (Windows)**: a signature with the default `path` scope was rejected as malformed,
   because the parser required the path to start with `/`. Drive-letter and `\\` paths are
   now accepted on every platform.

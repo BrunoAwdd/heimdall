@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod anchor;
 pub mod audit;
 pub mod cli;
 pub mod config;

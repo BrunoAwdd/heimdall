@@ -121,6 +121,43 @@ covered by fewer of them.
   `.gitattributes` with `*.md -text` and `*.sig text eol=lf`.
 - The tests of `scan --ask` use shell scripts as fake agents, so they run only on Unix; on Windows that path is compiled but untested.
 
+## The anchor (optional, with root)
+
+The signed manifest cannot tell that your whole authority was replaced, or that an older
+trust store was put back. An anchor can: a small file that you may read but only an
+administrator may write, naming your authority and the oldest store it accepts.
+
+| | Without an anchor (default) | With an anchor |
+| --- | --- | --- |
+| Needs root / Administrator | never | to create it and to raise it |
+| Replaced authority | not detected | `ERROR` |
+| Rolled-back store | not detected | `ERROR` below `min_sequence` |
+
+```toml
+# /etc/heimdall/anchor    (Windows: C:\ProgramData\heimdall\anchor)
+[[authority]]
+key_id = "sha256:..."
+min_sequence = 3
+```
+
+`heim anchor` checks the store and the anchor, says what is wrong if anything is, and
+prints the commands for you to run (a shell script, or PowerShell for an elevated prompt).
+`heim` never asks for elevated rights and never writes the file. There is one
+`[[authority]]` entry per key, so users of a shared machine can each have theirs.
+
+- Raise it after every change that seals the store (`revoke`, `authority add|remove`,
+  `store seal`); `status` says `degraded` while it is behind, and a rollback within that
+  gap is not detected.
+- An anchor that exists but cannot be believed (owner, permissions, format) is an error,
+  not a fallback to the mode without it.
+- `heim` never offers to lower `min_sequence`, and will not seal a store that is older than
+  it. After a deliberate restore, edit the file yourself.
+- `uninstall --purge` leaves the anchor alone. A new key is rejected until you add it.
+- Install `heim` somewhere only an administrator can write (for example `/usr/local/bin`
+  owned by root, or `C:\Program Files`); `cargo install` puts it where you can write.
+- It applies to the local store. `--bundle` has its own `--pin` and `--min-sequence`.
+- The command-line tests read this machine's anchor, so they assume there is none.
+
 ## Scripts a document refers to
 
 A signature over `AGENTS.md` does not cover `tools/preflight.sh`, which it may tell an
