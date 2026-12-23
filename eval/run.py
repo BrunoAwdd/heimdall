@@ -159,8 +159,10 @@ def heim_status(heim):
 def session(command, prompt, folder, timeout):
     command = [prompt if part == "{prompt}" else part for part in command]
     command[0] = shutil.which(command[0]) or command[0]
+    # Started by an agent, this is still a session of its own.
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
     try:
-        done = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        done = subprocess.run(command, cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=timeout)
         return done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired:
