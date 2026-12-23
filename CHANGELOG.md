@@ -4,6 +4,11 @@
 
 The first release. There was no 0.4: everything below is new since 0.3.
 
+- **`heim approve` signs what it showed.** It read the files before asking for the confirmation and the passphrase, and
+  signed that reading. A file rewritten in between (an account sync of skills, an agent updating itself) was
+  signed under its old digest, and the block came back the moment the approval ended. It now reads again after
+  the passphrase and, if anything moved, approves nothing and says which files.
+
 - **`heim approve --block`**: while something the agent loads is not as you approved it, every action it tries is
   stopped, until you approve again. For Claude Code and Codex, where it was seen to work, and for Gemini CLI, Qwen Code, Grok Build and
   OpenCode, where it was not tried yet. The reference says what each of them [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed

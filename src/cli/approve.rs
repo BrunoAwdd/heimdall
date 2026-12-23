@@ -541,6 +541,21 @@ pub(super) fn approve(
         return Err(Error::Refused("nothing was approved or changed".into()));
     }
     let key = unlock(store)?;
+    // The list was read before the confirmation and the passphrase. Sign what
+    // was shown, not what happens to be there now.
+    let moved = approved::moved_since(&seen, &store.paths);
+    if !moved.is_empty() {
+        let names: Vec<&str> = moved.iter().take(3).map(String::as_str).collect();
+        let more = match moved.len() > names.len() {
+            true => format!(" and {} more", moved.len() - names.len()),
+            false => String::new(),
+        };
+        return Err(Error::Refused(format!(
+            "{} file(s) changed while you were looking ({}{more}); nothing was approved, run `heim approve` again",
+            moved.len(),
+            names.join(", ")
+        )));
+    }
     for e in &edits {
         let now = policy::read_existing(&policy::resolve(&e.path))?;
         if now != e.old || !seen.holds(&e.path, e.old.as_deref()) {

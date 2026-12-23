@@ -429,6 +429,17 @@ fn without_version(place: &str, name: &str) -> Option<(String, String)> {
     Some((format!("{market}/{plugin}//{file}"), version.to_owned()))
 }
 
+/// What is not as `shown` says any more, read again now. `heim approve` shows
+/// a list and then waits for a confirmation and a passphrase: a file that an
+/// agent or a sync rewrites in the meantime must not be signed under the
+/// digest that was shown, or the next check finds it changed.
+pub fn moved_since(shown: &Seen, paths: &Paths) -> Vec<String> {
+    changes(&shown.files, &observe(paths))
+        .into_iter()
+        .map(|c| c.shown)
+        .collect()
+}
+
 /// Everything that is not as it was approved, by place.
 pub fn changes(approved: &Files, seen: &Seen) -> Vec<Change> {
     let mut out = Vec::new();

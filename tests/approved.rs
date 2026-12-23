@@ -442,3 +442,41 @@ fn what_heim_writes_itself_has_to_be_approved_too_and_it_says_so() {
     let o = heim(&env, &["uninstall"]);
     assert!(!out(&o).contains("heim approve"), "{}", out(&o));
 }
+
+#[test]
+fn a_file_rewritten_with_the_same_content_is_no_change() {
+    // An account sync rewrites a whole skill on every round. Only the files
+    // whose content differs may count.
+    let env = Env::new();
+    let a = ".claude/skills/synced/id/widget/SKILL.md";
+    let b = ".claude/skills/synced/id/widget/texts/painter.md";
+    put(&env, a, "Make widgets.\n");
+    put(&env, b, "Paint.\n");
+    let list = approve(&env);
+
+    put(&env, a, "Make widgets.\n");
+    put(&env, b, "Paint.\n");
+    assert!(differences(&env, &list).is_empty());
+
+    put(&env, b, "Paint it red.\n");
+    assert_eq!(differences(&env, &list), ["CHANGED painter.md"]);
+}
+
+#[test]
+fn what_was_rewritten_after_it_was_shown_is_not_signed() {
+    let env = Env::new();
+    let skill = ".claude/skills/synced/id/widget/SKILL.md";
+    put(&env, skill, "One.\n");
+    let shown = observe(&env.store.paths);
+    assert!(approved::moved_since(&shown, &env.store.paths).is_empty());
+
+    // The same bytes again: nothing moved.
+    put(&env, skill, "One.\n");
+    assert!(approved::moved_since(&shown, &env.store.paths).is_empty());
+
+    // A sync between the preview and the passphrase.
+    put(&env, skill, "Two.\n");
+    let moved = approved::moved_since(&shown, &env.store.paths);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].ends_with("widget/SKILL.md"), "{moved:?}");
+}
