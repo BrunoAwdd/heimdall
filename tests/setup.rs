@@ -21,6 +21,8 @@ fn run(env: &Env, args: &[&str]) -> Output {
         .env_remove("XDG_DATA_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
+        // Windows: Goose is looked up under %APPDATA%, outside the fake HOME.
+        .env_remove("APPDATA")
         .output()
         .unwrap()
 }

@@ -69,6 +69,19 @@ fn bound_path(doc: &Path) -> std::io::Result<PathBuf> {
     Ok(parent.canonicalize()?.join(name))
 }
 
+/// Absolute on any supported system, so a signature made on one reads the same
+/// on another (and is then a scope mismatch there, not a malformed file).
+/// Accepts `/dir/file`, `C:\dir\file` and `\\server\share\file`, the latter
+/// covering the `\\?\C:\...` form that `canonicalize` returns on Windows.
+fn is_absolute_scope(path: &str) -> bool {
+    match path.as_bytes() {
+        [b'/', _, ..] => true,
+        [b'\\', b'\\', _, ..] => true,
+        [drive, b':', b'\\', ..] => drive.is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
 impl Scope {
     pub fn render(&self) -> String {
         match self {
@@ -79,7 +92,7 @@ impl Scope {
 
     fn parse(value: &str) -> Result<Scope> {
         if let Some(path) = value.strip_prefix("path:") {
-            if !path.starts_with('/') || path.len() < 2 {
+            if !is_absolute_scope(path) {
                 return Err(bad("path scope must be an absolute path"));
             }
             Ok(Scope::Path(path.to_owned()))
@@ -468,5 +481,33 @@ impl SignPlan {
 
     pub fn write(&self, sig: &SigFile) -> Result<()> {
         write_atomic(&self.sig_path, sig.to_text().as_bytes(), 0o644)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_scope_accepts_absolute_paths_of_every_platform() {
+        for p in [
+            "/home/a/AGENTS.md",
+            r"C:\a\AGENTS.md",
+            r"\\?\C:\a\AGENTS.md",
+            r"\\server\share\AGENTS.md",
+        ] {
+            assert!(Scope::parse(&format!("path:{p}")).is_ok(), "{p}");
+        }
+        for p in [
+            "",
+            "/",
+            "AGENTS.md",
+            r"a\AGENTS.md",
+            r"\a",
+            "C:",
+            "C:AGENTS.md",
+        ] {
+            assert!(Scope::parse(&format!("path:{p}")).is_err(), "{p}");
+        }
     }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed (Windows)**: a signature with the default `path` scope was rejected as malformed,
+  because the parser required the path to start with `/`. Drive-letter and `\\` paths are
+  now accepted on every platform.
+
 ## 0.3.0
 
 Trust management and the Markdown scanner.

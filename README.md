@@ -141,9 +141,9 @@ project rule files. Paths, sources and caveats are in the [reference](docs/REFER
 
 ## Platforms
 
-Linux is where the test suite runs today (204 tests). macOS and Windows build and lint clean
-from the same source and `.github/workflows/ci.yml` runs the tests on all three, but until
-it has run there, treat them as **untested**. On Windows the private key relies on your user
+`.github/workflows/ci.yml` runs the tests on Linux, macOS and Windows. Some tests are
+Unix-only (symbolic links, shell-script stand-ins for agents), so Windows is covered by
+fewer of them. On Windows the private key relies on your user
 profile's file permissions rather than mode bits. If Git rewrites line endings in a
 repository that carries signatures, signed files turn `TAMPERED`; see
 [docs/CI.md](docs/CI.md) for the two-line `.gitattributes`.
