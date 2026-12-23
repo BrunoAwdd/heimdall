@@ -20,7 +20,7 @@
 | Same-user process editing the global policy block | Not covered by the manifest; `status` reports a modified block, advisory only |
 | Script referenced by a signed document is edited | Mitigated only if signed with `--cover-referenced` (then TAMPERED). Otherwise **not covered**; `review`/`sign` list the files. Heuristic detection can miss a path built at run time; verification is a point in time (TOCTOU) |
 | Windows: private key not protected by mode bits | The file inherits the user profile's ACL (user, administrators, SYSTEM); Heimdall does not check or tighten it. Another administrator or SYSTEM process can read the (passphrase-encrypted) key. Same exposure as any file in the profile |
-| Git line-ending conversion on a signed file | Turns the file into `TAMPERED` (fail closed, never a false TRUSTED); fixed with `.gitattributes` (README, Platforms) |
+| Git line-ending conversion on a signed file | Turns the file into `TAMPERED` (fail closed, never a false TRUSTED); fixed with `.gitattributes` ([CI.md](CI.md)) |
 | Trust bundle replaced whole by someone who can change the repository | Caught only by `--pin` (mandatory): the bundle must be signed by exactly the pinned key. The pin must live outside what a change can edit (repository variable, protected workflow). Without that, the bundle proves nothing |
 | Stale bundle (a later revocation or authority removal not in it) | Not detected by the bundle itself. `--min-sequence` makes CI fail on an older bundle; the operator must export again after each revoke / authority change |
 | Bundle files edited or removed after export | The signed manifest no longer matches: exit 1 with the reason, never a verdict |

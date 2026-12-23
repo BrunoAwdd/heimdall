@@ -160,7 +160,7 @@ pub fn build_prompt(
         let cats: Vec<String> = f
             .categories
             .iter()
-            .map(|(c, n)| format!("{c}x{n}"))
+            .map(|(c, n)| format!("{c} x{n}"))
             .collect();
         let header = format!(
             "== {} [{}] findings: {}\n",

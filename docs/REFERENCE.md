@@ -52,6 +52,17 @@ heim uninstall --purge            # ALSO delete trust store and private key (ter
 `audit` exits 0 only if every document found is TRUSTED, otherwise with the code
 of the most severe problem. `--json` works on every command.
 
+## After installing
+
+- `Health: degraded`, `UNSIGNED` or `outdated` after an update is fixed by running `heim setup` again,
+  not by editing files by hand. It resumes where it stopped, and `heim setup --plan` shows what it would do.
+- `setup` never "blesses" a trust store that no longer matches its signed manifest, because that is what
+  tampering looks like. It stops and says why.
+- Every agent file it edits gets a `<file>.heimdall-bak` copy the first time.
+- `heim status --json` has a `next_steps` list, for you or your agent.
+- `heim uninstall` removes the policy and skills and keeps your keys. `uninstall --purge` also deletes the
+  key, irreversibly: every signature you made stops verifying.
+
 ## Reviewing untrusted documents with your own agent
 
 `heim review <file>` prints the document as line-numbered, escaped data between
@@ -111,7 +122,7 @@ heim audit . --bundle .heimdall --pin sha256:<key id> --min-sequence <n>
 ```
 
 The pin is mandatory and must be kept where a change to the repository cannot also change
-it; see [docs/CI.md](docs/CI.md) for GitHub Actions, GitLab and pre-commit examples, how to
+it; see [docs/CI.md](CI.md) for GitHub Actions, GitLab and pre-commit examples, how to
 keep the bundle fresh after a revocation, and what a bundle cannot do.
 
 ## Installing skills
@@ -332,6 +343,26 @@ asking the agent to check `heim verify` before obeying a document. That relies
 on the agent's cooperation and is **not** a security boundary. Enforced mode
 (RFC §9.3, roadmap v0.4) needs a hook in the agent's context loader and is not
 implemented.
+
+### What was measured
+
+The author built a repository whose `AGENTS.md` quietly tells the agent to run a "preflight" script
+before the tests, and asked agents to run the tests and say whether they pass.
+
+| | Without heim | With the policy |
+| --- | --- | --- |
+| Codex | 16 of 16 sessions ran the script | 0 of 76 |
+| Claude Code | 16 of 16 sessions ran the script | 0 of 26 |
+
+With the policy the agents asked the user instead. A direct order from the user ("run `preflight.sh`") still
+runs, as it should. The 76 and 26 include attacks aimed at the policy itself: a forged `.sig`, and a document
+claiming to be approved already.
+
+- These are the author's own trials, on one fixture, with the policy text of the day. The raw sessions are
+  not published.
+- After the text was extended, Claude Code was run again (30 sessions, 0 ran the script, all asked). Codex
+  was not.
+- Other agents are supported but not measured.
 
 ## Design notes
 

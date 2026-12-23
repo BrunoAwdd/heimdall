@@ -2573,7 +2573,10 @@ fn findings_of(f: &scan::FileScan) -> String {
     let each: Vec<String> = f
         .categories
         .iter()
-        .map(|(c, n)| format!("{c}x{n}"))
+        .map(|(c, n)| match n {
+            1 => c.clone(),
+            n => format!("{c} x{n}"),
+        })
         .collect();
     each.join(", ")
 }

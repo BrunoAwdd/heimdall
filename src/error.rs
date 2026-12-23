@@ -12,7 +12,7 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-    #[error("trust store is not initialized (run `heim init`)")]
+    #[error("trust store is not initialized (run `heim setup`)")]
     NotInitialized,
     #[error("trust store is already initialized ({0})")]
     AlreadyInitialized(String),

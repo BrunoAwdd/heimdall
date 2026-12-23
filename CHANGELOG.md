@@ -27,6 +27,7 @@
 - **Far fewer false alarms** in `scan` and `review`: on 5,270 public skill files not used to write the
   rules, `high-risk` went from 8.7 to 1.0 percent and `review` from 35.8 to 10.8 percent. The JSON of
   `scan` no longer has `strong`, and each file has a `kind`.
+- `scan` no longer flags the policy that `heim setup` itself wrote.
 - A native signature can cover 512 files instead of 64. Covered files are read only when the
   signature itself is genuine. `scan` shows installed skills as `verify` sees them.
 - The default build has no new dependencies, and native commands and their JSON are unchanged.

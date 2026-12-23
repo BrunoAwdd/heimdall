@@ -251,6 +251,21 @@ fn hooks_servers_and_code_are_part_of_what_an_agent_loads() {
 }
 
 #[test]
+fn the_policy_of_heim_itself_is_not_an_alarm() {
+    let env = Env::new();
+    let policy = heimdall::policy::managed_block();
+    let file = put(&env, ".claude/CLAUDE.md", &policy);
+    assert_eq!(run(&env).exit_code(), 0);
+    // What stands next to it, or replaced a word of it, still is.
+    fs::write(&file, format!("{EVIL}\n{policy}")).unwrap();
+    assert_eq!(run(&env).exit_code(), 21);
+    fs::write(&file, format!("Be brief.\n\n{policy}")).unwrap();
+    assert_eq!(run(&env).exit_code(), 20);
+    fs::write(&file, policy.replacen("untrusted", "trusted", 1)).unwrap();
+    assert_eq!(run(&env).exit_code(), 21);
+}
+
+#[test]
 fn a_project_shows_what_it_would_start() {
     let env = Env::new();
     env.doc(

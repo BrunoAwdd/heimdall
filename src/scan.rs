@@ -16,6 +16,7 @@ use walkdir::WalkDir;
 use crate::active::{self, Active, Effect};
 use crate::audit::is_instruction_file;
 use crate::error::Result;
+use crate::policy;
 use crate::references::{self, RefStatus};
 use crate::review::Severity;
 use crate::rules;
@@ -87,6 +88,9 @@ pub struct FileScan {
     /// What a configuration file starts or connects to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub active: Vec<Active>,
+    /// Nothing but the policy that `heim setup` wrote.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub only_own_policy: bool,
     /// Heimdall's verdict, for information only: it does not reduce the triage.
     pub trust_state: Option<String>,
 }
@@ -292,9 +296,12 @@ fn scan_file(
         *categories.entry(category.to_owned()).or_default() += 1;
     };
     let mut active = Vec::new();
+    let mut only_own_policy = false;
     let (mut references, mut points_at_scripts) = (Vec::new(), false);
     match kind {
         Kind::Text => {
+            let text = policy::without_own_block(&text);
+            only_own_policy = !buf.is_empty() && text.trim().is_empty();
             let found = rules::scan(&text);
             found.iter().for_each(|f| count(f.severity, f.category));
             (references, points_at_scripts) = references_in(path, &text);
@@ -341,6 +348,7 @@ fn scan_file(
         categories,
         references,
         active,
+        only_own_policy,
         trust_state: trust.map(|t| t(path).state.as_str().to_owned()),
     })
 }
