@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`heim approve` and `heim changes`**: remember what the agents on this machine load, as a signed list of
+  digests, and report what is new or different: instructions, skills, plugins, hooks and MCP servers.
+  Claude Code checks it when a session starts. `scan --global` shows it too, exits with 20 when
+  something changed, and has `approved` in its JSON.
 - **OpenSSF Model Signing** (#1): `heim verify <folder> --format oms` checks a whole skill or
   plugin folder signed by another tool with a public key or a private CA. Needs a build with
   `--features oms`.

@@ -327,6 +327,34 @@ three kinds of file in their agent folders (`.claude`, `.cursor`, `.github` and 
   runs, programs outside these places that settings point to, settings an administrator installs for
   everybody, and files a `CLAUDE.md` imports from elsewhere.
 
+## What changed since you looked: `approve` and `changes`
+
+`heim approve` shows what the agents on this machine load, asks for your passphrase and writes
+`~/.config/heimdall/approved`: one SHA-256 for each file, signed with your key. It keeps no copy of the
+files (about 140 KB for 1,400 skills). The next time, it shows only what is different.
+
+`heim changes` compares and lists what is `NEW`, `CHANGED` or `REMOVED`, with what a hook or MCP server runs.
+Exit code 0: nothing; 20: something is new or changed; 1: there is no usable list. `heim scan --global` shows
+the same and also reads what the files say.
+
+`approve` adds a `SessionStart` hook to Claude Code's `settings.json` (with a `.heimdall-bak` copy the first
+time) that runs `heim changes --hook`: silent when nothing changed, otherwise a message to you and a fixed one to the
+agent. `--no-hook` leaves it out, and `heim uninstall` takes it out again. For other agents, run `heim changes` yourself.
+
+- **Being in the list does not make a file `TRUSTED`**, and it does not say that it is safe. If a plugin was
+  already bad when you approved, the list holds the bad one.
+- A file you signed yourself (`heim sign`, `heim add`) is not reported while its signature holds.
+- **Plugins**: the folder of a new version is compared with the version you approved, so only the files that
+  differ are listed. Each `node_modules` counts as one. Marketplace copies in `plugins/marketplaces` are left out:
+  they are what is on offer, not what is installed.
+- **Settings files** also hold preferences that agents rewrite all the time, so only the parts that
+  run, load or connect to something, or stop the agent from asking, are compared. Lists of allowed commands are not.
+- **Left out**: what agents write for themselves (memory), your projects, and what `scan --global`
+  does not read, such as compiled programs and YAML settings.
+- **Limits**: it reports after the fact. The agent may have read the file already, a hook of the bad plugin can
+  run before or beside this one, and a program that runs as you can take the hook out. An older list you
+  signed can also be put back together with the older files.
+
 ## Configuration
 
 `~/.config/heimdall/config.toml` is read strictly: unknown fields, `telemetry = true` and

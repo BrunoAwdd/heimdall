@@ -32,6 +32,7 @@ use crate::trust_store::{
 use crate::verifier::{Report, TrustState, Verifier};
 use zeroize::Zeroizing;
 
+mod approve;
 mod skills;
 
 #[derive(Parser)]
@@ -188,6 +189,24 @@ pub enum Command {
         /// Stop the agent if it has not answered after this many seconds.
         #[arg(long, default_value_t = 600)]
         timeout_secs: u64,
+    },
+    /// Remember what the agents on this machine load now, so that heim can tell
+    /// when any of it changes: instructions, skills, plugins, hooks and MCP
+    /// servers. Shows what is new since last time and signs the list with your
+    /// key (interactive terminal, passphrase). Claude Code then checks it
+    /// whenever a session starts. Nothing becomes TRUSTED by it.
+    Approve {
+        /// Do not add the check to Claude Code's settings.json.
+        #[arg(long)]
+        no_hook: bool,
+    },
+    /// Show what changed since `heim approve` (reads only).
+    /// Exit code: 0 nothing, 20 something changed.
+    Changes {
+        /// Answer in the form Claude Code expects when a session starts, and
+        /// say nothing when nothing changed.
+        #[arg(long)]
+        hook: bool,
     },
     /// Show trust store and agent integration status.
     Status,
@@ -571,6 +590,8 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
                 cmd_scan(&store, &path, all, json, ask)
             }
         }
+        Command::Approve { no_hook } => approve::approve(&store, no_hook, json),
+        Command::Changes { hook } => approve::changes(&store, hook, json),
         Command::Status => cmd_status(&store, json),
         Command::Revoke { file, key } => match (file, key) {
             (Some(file), None) => cmd_revoke(&store, &file, json),
@@ -1957,6 +1978,11 @@ fn cmd_uninstall(store: &TrustStore, agent: String, purge_all: bool, json: bool)
         {
             eprintln!("warning: {e}");
         }
+        if adapter.name == "claude"
+            && let Err(e) = approve::remove_hook(store)
+        {
+            eprintln!("warning: {e}");
+        }
         log_event(
             store,
             "uninstall",
@@ -2676,6 +2702,8 @@ fn cmd_scan_global(
     let trust = trust_for_scan(store);
     let trust = trust.as_ref().map(|t| t as &scan::TrustOf<'_>);
     let report = GlobalReport::run(global::places(&store.paths, &roots), trust);
+    let since = approve::since(store, trust);
+    let code = report.exit_code().max(since.exit_code());
     if json {
         let look: Vec<&str> = report
             .to_look_at()
@@ -2687,30 +2715,23 @@ fn cmd_scan_global(
             serde_json::to_string_pretty(&json!({
                 "trust_checked": trust.is_some(),
                 "to_look_at": look,
+                "approved": since.to_json(),
                 "places": report.places,
             }))
             .map_err(|e| Error::Config(e.to_string()))?
         );
-        return Ok(report.exit_code());
+        return Ok(code);
     }
     if report.places.is_empty() {
         println!("No agent on this machine loads instructions from a place heim knows.");
-        return Ok(0);
+        since.print();
+        return Ok(code);
     }
     if trust.is_none() {
         println!("Trust states are not shown: heim has no usable trust store (`heim setup`).");
     }
-    let empty = |p: &PlaceScan| p.scan.files.is_empty() && p.scan.skipped.is_empty();
-    let places = report.places.iter();
-    for p in places.filter(|p| p.place.origin == Origin::Project || !empty(p)) {
-        print_place(p, all, trust.is_some());
-    }
-    let look = report.to_look_at().len();
-    let files: usize = report.places.iter().map(|p| p.scan.files.len()).sum();
-    println!(
-        "\n{files} file(s) in {} place(s), {look} to look at.",
-        report.places.len()
-    );
+    print_places(&report, all, trust.is_some());
+    since.print();
     println!(
         "The rules are fixed and `quiet` does not mean safe, least of all for code: only a few unmistakable commands are recognised in it. Compiled programs and YAML settings are not read.\n\
          Next: `heim review <file>`, then `heim sign <file>` for what you accept. `--all` lists every file; `--ask claude|codex` has your agent judge the flagged ones.\n\
@@ -2731,7 +2752,21 @@ fn cmd_scan_global(
         };
         ask_agent(store, &listed, agent, &language, timeout, trust)?;
     }
-    Ok(report.exit_code())
+    Ok(code)
+}
+
+fn print_places(report: &GlobalReport, all: bool, trust: bool) {
+    let empty = |p: &PlaceScan| p.scan.files.is_empty() && p.scan.skipped.is_empty();
+    let places = report.places.iter();
+    for p in places.filter(|p| p.place.origin == Origin::Project || !empty(p)) {
+        print_place(p, all, trust);
+    }
+    let look = report.to_look_at().len();
+    let files: usize = report.places.iter().map(|p| p.scan.files.len()).sum();
+    println!(
+        "\n{files} file(s) in {} place(s), {look} to look at.",
+        report.places.len()
+    );
 }
 
 fn print_place(p: &PlaceScan, all: bool, trust: bool) {

@@ -117,11 +117,11 @@ pub fn strip_block(text: &str) -> Result<String> {
 
 /// Follows symlinks so a dotfile-managed target is edited in place rather than
 /// replaced by a regular file.
-fn resolve(target: &Path) -> PathBuf {
+pub(crate) fn resolve(target: &Path) -> PathBuf {
     target.canonicalize().unwrap_or_else(|_| target.to_owned())
 }
 
-fn read_existing(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_existing(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -129,14 +129,14 @@ fn read_existing(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn existing_mode(path: &Path) -> u32 {
+pub(crate) fn existing_mode(path: &Path) -> u32 {
     fs::metadata(path)
         .ok()
         .and_then(|m| crate::platform::mode_of(&m))
         .unwrap_or(0o644)
 }
 
-fn backup_once(path: &Path) -> Result<()> {
+pub(crate) fn backup_once(path: &Path) -> Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(BACKUP_SUFFIX);
     let backup = PathBuf::from(name);

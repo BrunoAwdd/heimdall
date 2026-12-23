@@ -38,8 +38,11 @@
 | Hostile repository attacking the download (paths, links, hooks, filters, size) | No checkout is made; unsafe paths, links and submodules are refused, and size and file count are limited. A flaw in `git` itself remains |
 | Malicious skill that nobody signed, installed with `heim add <address>` | **Up to you.** The scan and the list of files that can run are hints; the scan misses plain social engineering. Your signature then makes it `TRUSTED` |
 | Older version of a skill you signed yourself, put back with its signature | `REVOKED`: `update` and `remove` revoke the signatures they replace. Restoring the trust store as well, from before that, is only noticed with the anchor |
-| Hook or MCP server added to an agent's settings | Listed by `heim scan --global`, only when you run it. Settings you signed become `TAMPERED` when they change, also when the agent itself changes them |
-| Malicious code inside a plugin or skill | **Mostly not detected**: the scan knows a few unmistakable commands. In a skill you or a publisher signed, code that changes later is `TAMPERED` |
+| Hook or MCP server added to an agent's settings | Detected after `heim approve`: `heim changes`, and Claude Code when a session starts, by which time the hook may already have run. Without a list, only shown by `heim scan --global` |
+| Plugin or skill replaced by a malicious version, by its author or by whoever took it over | Detected after `heim approve`, whatever the new text says. **Not prevented**: the agent may already have read it |
+| Malicious code inside a plugin or skill from the start | **Mostly not detected**: the scan knows a few unmistakable commands, and `heim approve` records what is there, good or bad. In a skill you or a publisher signed, code that changes later is `TAMPERED` |
+| List of approved files edited, forged or deleted | Edited or forged: it does not match your key, exit 1 and a warning when a session starts. Deleted: the hook says so. An older list put back together with the older files: **not detected** |
+| Same-user process taking the session hook out of `settings.json` | **Not announced** in the session; `heim changes`, when you run it, shows the settings as `CHANGED` |
 | File added to a skill you signed yourself | `UNSIGNED` when verified; `heim list` reports the folder as `TAMPERED`. `heim verify SKILL.md` stays `TRUSTED` |
 | Agent running `heim add` by itself | Needs a terminal and the passphrase, like `sign`. `--plan` is allowed and changes nothing |
 | `heim.lock` edited | Cannot raise trust. `update` and `remove` touch only folders that are unmodified copies of a signed version heim installed |

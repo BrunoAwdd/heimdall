@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::active;
 use crate::adapters::{self, Source};
-use crate::scan::{self, FileScan, Kind, ScanReport, Skipped, Triage, TrustOf};
+use crate::scan::{self, FileScan, Kind, Listing, ScanReport, Skipped, Triage, TrustOf};
 use crate::trust_store::Paths;
 use crate::verifier::TrustState;
 
@@ -41,7 +41,7 @@ pub struct Place {
 }
 
 /// What a place is called when it is one settings file.
-const SETTINGS: &str = "settings";
+pub const SETTINGS: &str = "settings";
 
 /// Files and folders below an agent's configuration folder.
 type Folders = &'static [(&'static str, &'static str, Origin)];
@@ -338,13 +338,12 @@ fn kind_of(place: &Place, path: &Path) -> Option<Kind> {
     scan::is_code(path).then_some(Kind::Code)
 }
 
-/// Code is read last, so that thousands of files of it cannot use up the limit
-/// before the instructions.
-fn scan_folder(place: &Place, root: &Path, trust: Option<&TrustOf<'_>>) -> ScanReport {
-    let only =
-        |code: bool| move |p: &Path| kind_of(place, p).filter(|k| (*k == Kind::Code) == code);
-    let mut all = ScanReport::walk(root, trust, &only(false));
-    let code = ScanReport::walk(root, trust, &only(true));
+/// Code is listed last, so that thousands of files of it cannot use up the
+/// limit before the instructions.
+fn list_folder(root: &Path, max: usize, kind_of: &dyn Fn(&Path) -> Option<Kind>) -> Listing {
+    let only = |code: bool| move |p: &Path| kind_of(p).filter(|k| (*k == Kind::Code) == code);
+    let mut all = Listing::walk(root, max, &only(false));
+    let code = Listing::walk(root, max, &only(true));
     all.files.extend(code.files);
     all.truncated |= code.truncated;
     let real_root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
@@ -360,16 +359,19 @@ fn scan_folder(place: &Place, root: &Path, trust: Option<&TrustOf<'_>>) -> ScanR
     all
 }
 
-fn scan_place(place: &Place, trust: Option<&TrustOf<'_>>) -> ScanReport {
+/// The files of `place` that agents load or run, at most `max` of a kind and
+/// without those that `leave_out` names.
+pub fn list(place: &Place, max: usize, leave_out: &dyn Fn(&Path) -> bool) -> Listing {
     let root = &place.path;
     if root.is_file() {
         let kind = match place.what {
             SETTINGS => Kind::Config,
             _ => Kind::Text,
         };
-        return ScanReport::of(root, vec![(root.clone(), kind)], trust);
+        return Listing::of(vec![(root.clone(), kind)]);
     }
-    let mut all = scan_folder(place, root, trust);
+    let kind_of = |p: &Path| kind_of(place, p).filter(|_| !leave_out(p));
+    let mut all = list_folder(root, max, &kind_of);
     if place.origin == Origin::Project {
         return all;
     }
@@ -381,9 +383,9 @@ fn scan_place(place: &Place, trust: Option<&TrustOf<'_>>) -> ScanReport {
             continue;
         }
         let linked = if path.is_dir() {
-            scan_folder(place, &path, trust)
-        } else if let Some(kind) = kind_of(place, &path) {
-            ScanReport::of(root, vec![(path.clone(), kind)], trust)
+            list_folder(&path, max, &kind_of)
+        } else if let Some(kind) = kind_of(&path) {
+            Listing::of(vec![(path.clone(), kind)])
         } else {
             continue;
         };
@@ -394,4 +396,9 @@ fn scan_place(place: &Place, trust: Option<&TrustOf<'_>>) -> ScanReport {
         all.truncated |= linked.truncated;
     }
     all
+}
+
+fn scan_place(place: &Place, trust: Option<&TrustOf<'_>>) -> ScanReport {
+    let listing = list(place, scan::MAX_FILES, &|_| false);
+    ScanReport::read(&place.path, listing, trust)
 }

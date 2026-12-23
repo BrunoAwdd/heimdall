@@ -104,6 +104,17 @@ heim scan some-repo                # triage: high-risk, review or quiet
 heim scan some-repo --ask claude   # a second opinion from your own agent, started with no tools
 ```
 
+**Know when a plugin changes behind your back**
+
+```sh
+heim approve              # once you have looked: remembers what your agents load
+heim changes              # what is new or different since then
+```
+
+Plugins update by themselves, and a hijacked one does too. `heim approve` signs a list of digests of your
+instructions, skills, plugins, hooks and MCP servers. After that Claude Code tells you when a session starts
+that something is not as you left it, even when the new text looks harmless. It detects; it does not block.
+
 **Fail the build when instructions change without you**
 
 ```sh

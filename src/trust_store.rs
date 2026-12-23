@@ -149,6 +149,10 @@ impl Paths {
     pub fn lock_file(&self) -> PathBuf {
         self.config_dir.join("heim.lock")
     }
+    /// The signed list of what the agents of this machine load.
+    pub fn approved(&self) -> PathBuf {
+        self.config_dir.join("approved")
+    }
     pub fn private_key(&self) -> PathBuf {
         self.data_dir.join("private.key")
     }
@@ -418,7 +422,7 @@ impl TrustStore {
     }
 
     /// The unlocked key must be the one whose public half is trusted.
-    fn ensure_matches_public(&self, key: &SigningKey) -> Result<()> {
+    pub(crate) fn ensure_matches_public(&self, key: &SigningKey) -> Result<()> {
         if self.load_public()?.as_bytes() != key.verifying_key().as_bytes() {
             return Err(Error::BadKey(
                 "the private key does not match trust/public.key".into(),
@@ -1096,7 +1100,7 @@ pub(crate) fn shown_up_to(name: &str, max: usize) -> String {
 
 const MAX_STORE_FILE: u64 = 8 * 1024 * 1024;
 
-fn read_capped(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_capped(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let file = fs::File::open(path).map_err(|e| Error::io(path, e))?;
     let mut buf = Vec::new();
