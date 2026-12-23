@@ -2,6 +2,9 @@
 
 ## 0.4.0
 
+- **The skill can review what the machine loads.** Asked "is it safe to approve?" or "what changed?", the agent reads
+  `heim changes` and `heim scan --global`, reviews one copy of each high-risk group through `heim review`, and reports
+  the risks in plain words, most important first. It never runs `heim approve`: that needs your passphrase.
 - **Fewer false alarms in `scan`.** A plain HTML comment (`<!-- -->`) is now informational on its own, and markup
   shown inside a code fence (`<script>`, `display:none` in an example) is no longer "hidden content". What a comment
   says is still judged by the other rules. On one developer's machine (6,573 files the agents load) the files to
