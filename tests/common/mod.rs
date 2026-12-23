@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use heimdall::keyfile::KdfParams;
 use heimdall::signature::{ScopeKind, SigFile, SignPlan, sig_path};
@@ -81,4 +82,38 @@ impl Env {
 
 pub fn read_sig(doc: &Path) -> String {
     fs::read_to_string(sig_path(doc)).unwrap()
+}
+
+/// Runs the program with the home of `env`. The environment is not emptied: heim
+/// has to find `git`, and Windows its own folders.
+pub fn heim(env: &Env, args: &[&str]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_heim"));
+    for v in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+    ] {
+        c.env_remove(v);
+    }
+    c.args(args)
+        .current_dir(&env.work)
+        .env("HOME", &env.home)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// The exit code.
+pub fn code(o: &Output) -> i32 {
+    o.status.code().unwrap()
+}
+
+/// Everything it printed.
+pub fn out(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }

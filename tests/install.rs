@@ -3,40 +3,7 @@
 
 mod common;
 
-use std::process::{Command, Output};
-
 use common::*;
-
-fn heim(env: &Env, args: &[&str]) -> Output {
-    // Not an empty environment: heim has to find `git`.
-    let mut c = Command::new(env!("CARGO_BIN_EXE_heim"));
-    for v in [
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
-    ] {
-        c.env_remove(v);
-    }
-    c.args(args)
-        .current_dir(&env.work)
-        .env("HOME", &env.home)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap()
-}
-
-fn code(o: &Output) -> i32 {
-    o.status.code().unwrap()
-}
-
-fn out(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
-}
 
 #[test]
 fn the_catalog_is_listed_without_a_network() {
@@ -63,6 +30,7 @@ mod oms {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     use heimdall::catalog::{self, Entry};
     use heimdall::error::Result;

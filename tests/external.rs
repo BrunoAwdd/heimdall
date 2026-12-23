@@ -6,7 +6,6 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use common::*;
 use heimdall::publisher::{Method, Publisher, PublisherScope, SigstoreRoot};
@@ -36,28 +35,6 @@ fn key(name: &str) -> Method {
     Method::Key {
         public_key: read(&format!("oms/{name}.pub")),
     }
-}
-
-fn heim(env: &Env, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_heim"))
-        .args(args)
-        .current_dir(&env.work)
-        .env_clear()
-        .env("HOME", &env.home)
-        .output()
-        .unwrap()
-}
-
-fn code(o: &Output) -> i32 {
-    o.status.code().unwrap()
-}
-
-fn out(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
 }
 
 // ---- the publisher store, in every build ----
@@ -183,6 +160,8 @@ fn a_build_without_the_formats_says_so_and_trusts_nothing() {
 #[cfg(feature = "oms")]
 mod oms {
     use super::*;
+    use std::process::{Command, Output};
+
     use heimdall::crypto;
     use heimdall::external::{ExternalVerifier, Format};
     use heimdall::oms::{Bundle, Statement, describe_ca, publisher_key_id};
@@ -357,7 +336,7 @@ mod oms {
                 },
             ),
             ("missing: `references/notes.md`", |d| {
-                fs::rename(d.join("references/notes.md"), d.join("references/Notes.md")).unwrap()
+                fs::rename(d.join("references/notes.md"), d.join("references/other.md")).unwrap()
             }),
         ];
         for (detail, change) in cases {
