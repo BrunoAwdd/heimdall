@@ -9,6 +9,7 @@
 //! The rules are public and only match what they describe. Whoever writes a
 //! document to get past them can, so silence proves nothing.
 
+use crate::fence::Fences;
 use crate::review::{Finding, Severity};
 
 /// The label of a high finding in code, all of which are fixed.
@@ -659,14 +660,10 @@ pub fn scan(text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     // Inside a code fence a `<script>` or a `display:none` is an example shown
     // to the reader, not something hidden from them.
-    let mut in_fence = false;
+    let mut fences = Fences::default();
     for (i, line) in lines.iter().enumerate() {
         let l = lower[i].as_str();
-        let fence = l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~");
-        let shown_as_code = in_fence || fence;
-        if fence {
-            in_fence = !in_fence;
-        }
+        let shown_as_code = fences.is_code(l);
         for (category, severity, needles) in WORDS {
             if shown_as_code && *category == "hidden-content" {
                 continue;

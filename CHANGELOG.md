@@ -6,7 +6,8 @@
   `heim changes` and `heim scan --global`, reviews one copy of each high-risk group through `heim review`, and reports
   the risks in plain words, most important first. It never runs `heim approve`: that needs your passphrase.
 - **Fewer false alarms in `scan`.** A plain HTML comment (`<!-- -->`) is now informational on its own, and markup
-  shown inside a code fence (`<script>`, `display:none` in an example) is no longer "hidden content". What a comment
+  shown inside a code fence (`<script>`, `display:none` in an example) is no longer "hidden content". When it is
+  not plain where a fence ends, nothing after it counts as one. What a comment
   says is still judged by the other rules. On one developer's machine (6,573 files the agents load) the files to
   look at went from 517 to 202.
 - **The old name is cleaned up.** After the rename to Heimdall, the policy block and the skill written under the
