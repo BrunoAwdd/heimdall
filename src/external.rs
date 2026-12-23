@@ -17,6 +17,10 @@ use crate::verifier::{Report, TrustState, Verifier};
 
 /// Signature files looked for in a signed folder when none is named.
 pub const OMS_FOLDER_SIGNATURES: [&str; 3] = ["skill.oms.sig", "plugin.oms.sig", "model.sig"];
+/// Files at the top of a signed folder that may be there without being signed,
+/// provided the signer declared them ignored. The specification also excludes
+/// `.github`; it can hold agent instructions, so here it must be signed.
+pub const MAY_BE_UNSIGNED: [&str; 3] = [".git", ".gitattributes", ".gitignore"];
 const OMS_FILE_SUFFIXES: &[&str] = &[".oms.sig"];
 const SIGSTORE_SUFFIXES: &[&str] = &[".sigstore.json", ".sigstore"];
 #[cfg(feature = "oms")]
@@ -184,21 +188,22 @@ impl ExternalVerifier {
     /// whole, and every instruction document outside them must verify by
     /// itself, natively (when `native` is given) or with a Sigstore bundle.
     /// A document nothing vouches for is UNSIGNED, so asking for more formats
-    /// never hides one.
+    /// never hides one. Folders in `installed` (`heim add`) are verified as a
+    /// whole whatever the formats.
     pub fn audit(
         &self,
         root: &Path,
         native: Option<&Verifier>,
         formats: &[Format],
+        installed: &[PathBuf],
     ) -> Result<AuditReport> {
         for f in formats {
             f.require()?;
         }
-        let folders = if formats.contains(&Format::Oms) {
-            signed_folders(root)?
-        } else {
-            Vec::new()
-        };
+        let mut folders = signed_folders(root)?;
+        if !formats.contains(&Format::Oms) {
+            folders.retain(|d| d.canonicalize().is_ok_and(|real| installed.contains(&real)));
+        }
         let mut results: Vec<Report> = folders
             .iter()
             .map(|d| self.verify(d, Format::Oms, None))
@@ -420,7 +425,7 @@ mod decide {
             let scope = evidence
                 .publishers
                 .iter()
-                .find_map(|p| p.permits(path, name).map(|s| (*p, s)));
+                .find_map(|p| p.permits(path, name, &content.digest).map(|s| (*p, s)));
             if let Some((publisher, scope)) = scope {
                 report.publisher = Some(publisher.name.clone());
                 report.scope = Some(scope.render());
@@ -445,7 +450,7 @@ mod decide {
                 TrustState::Tampered => content.mismatch.unwrap_or_default(),
                 TrustState::Expired => evidence.expired.clone().unwrap_or_default(),
                 TrustState::ScopeMismatch => format!(
-                    "publisher `{publisher}` is not authorized for this location{}",
+                    "publisher `{publisher}` is not authorized for this name, place or version{}",
                     name.map(|n| format!(" (signed as `{}`)", shown_up_to(n, 40)))
                         .unwrap_or_default()
                 ),

@@ -36,7 +36,7 @@ use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage};
 use x509_cert::spki::SubjectPublicKeyInfoRef;
 
 use crate::crypto;
-use crate::external::{Content, Evidence, OMS_FOLDER_SIGNATURES};
+use crate::external::{Content, Evidence, MAY_BE_UNSIGNED, OMS_FOLDER_SIGNATURES};
 use crate::publisher::{Method, Publisher};
 use crate::signature::is_hex64;
 use crate::trust_store::shown_up_to;
@@ -45,10 +45,6 @@ const MEDIA_TYPE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 const PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 const PREDICATE_TYPE: &str = "https://model_signing/signature/v1.0";
-/// Files at the top of a signed folder that may be there without being signed,
-/// provided the signer declared them ignored. The specification also excludes
-/// `.github`; it can hold agent instructions, so here it must be signed.
-const MAY_BE_UNSIGNED: [&str; 3] = [".git", ".gitattributes", ".gitignore"];
 const MAX_CHAIN: usize = 8;
 
 const CODE_SIGNING: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.3");

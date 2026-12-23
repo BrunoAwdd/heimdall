@@ -11,6 +11,10 @@
 - `heim publisher` manages who is accepted in those formats and for what. A valid signature
   from anybody else is `UNKNOWN_SIGNER`. Publishers are part of the signed store and of trust
   bundles. `audit --format native,oms,sigstore` accepts several formats at once.
+- **`heim add <publisher>/<skill>`**: downloads a signed skill with your `git`, verifies it and
+  installs it for your agents after you confirm. Only that exact version becomes TRUSTED. With
+  `search`, `update`, `list` and `remove`, and `--plan` to look first. The list of publishers is
+  compiled in (`catalog/`), with NVIDIA to start. Needs a build with `oms` or `sigstore`.
 - The default build has no new dependencies, and native commands and their JSON are unchanged.
   Details and limits in `docs/FORMATS.md`.
 - **Optional anchor** (#4): a root-owned file (`/etc/heimdall/anchor`, on Windows

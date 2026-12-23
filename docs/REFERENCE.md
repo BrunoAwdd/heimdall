@@ -27,6 +27,11 @@ heim revoke --key <key_id>        # revoke a whole authority (terminal + passphr
 heim authority list               # trusted authorities and trust store state
 heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
 heim authority remove colleague   # stop trusting it (by name or key id)
+heim search [text]                # publishers heim knows, or their skills that match
+heim add nvidia/cuopt [--plan]    # download, verify and install a signed skill (see "Installing skills")
+heim update [nvidia/cuopt] [--plan]   # replace with the latest signed version
+heim list                         # skills installed with add, and their trust state
+heim remove nvidia/cuopt          # delete one and stop trusting it
 heim verify ./skill --format oms  # a folder signed with another tool (see FORMATS.md)
 heim audit . --format native,oms,sigstore   # accept several kinds of signature
 heim publisher list|add|remove    # whose signatures in those formats you accept, and where
@@ -106,6 +111,41 @@ heim audit . --bundle .heimdall --pin sha256:<key id> --min-sequence <n>
 The pin is mandatory and must be kept where a change to the repository cannot also change
 it; see [docs/CI.md](docs/CI.md) for GitHub Actions, GitLab and pre-commit examples, how to
 keep the bundle fresh after a revocation, and what a bundle cannot do.
+
+## Installing skills
+
+`heim add <publisher>/<skill>...` installs skills their publisher signed with OpenSSF Model
+Signing. It needs a build with `--features oms` or `sigstore`, and `git`.
+
+1. Looks the publisher up in the [catalog](../catalog/README.md) compiled into `heim`.
+2. Downloads the skill with your `git` into a temporary folder. Files are read as Git stores
+   them: no hooks, filters or line-ending conversion run, and links are refused.
+3. Verifies the signature and every file. Anything but `TRUSTED` stops here.
+4. Shows the source, the key, how many files can run, what the keyword scan flagged and where
+   it goes, then asks for your confirmation and passphrase.
+5. Records that **exact version** in the trust store, then puts the skill in place.
+
+| Option | Effect |
+| --- | --- |
+| `--plan` (`add`, `update`) | download, verify and show, change nothing; works without a terminal, so an agent can run it |
+| `--agent <name>` | one agent, `auto` (default: the agents found here) or `all`. Agents without a skills folder are skipped |
+| `--dir <folder>` | install below this folder, such as a project's `.claude/skills` |
+| `--catalog <file>` | use your own catalog file, for a company's private repository (`https://`, `ssh://` or `file://`) |
+
+- **The version is what you trust.** The publisher gets a `content:sha256:...` scope per
+  installed version, not a blank cheque. A newer or older version is `SCOPE_MISMATCH` until
+  you confirm it.
+- **Agents need nothing new.** `heim verify <file>` and `heim audit` recognise files inside an
+  installed skill and check the whole folder. `--format native` turns that off.
+- `update` shows added, changed and removed files, and warns when the repository offers a
+  version you already replaced. A key that changed is refused: check it with the publisher,
+  then `heim publisher remove` and add again.
+- `heim` never overwrites or deletes a folder it did not install, or one you edited.
+- `~/.config/heimdall/heim.lock` records the source, commit, digest and folders. It is not signed
+  and does not need to be: editing it cannot make anything `TRUSTED` or get another folder deleted.
+- Each change seals the trust store. Export your CI bundle again, and raise the anchor if you
+  use one.
+- `uninstall` leaves these skills in place. Run `heim remove` first if you want them gone.
 
 ## Other signature formats
 

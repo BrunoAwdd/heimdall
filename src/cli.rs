@@ -30,6 +30,8 @@ use crate::trust_store::{
 use crate::verifier::{Report, TrustState, Verifier};
 use zeroize::Zeroizing;
 
+mod skills;
+
 #[derive(Parser)]
 #[command(
     name = "heim",
@@ -125,9 +127,10 @@ pub enum Command {
         file: PathBuf,
         /// Which kind of signature to check. Only the one named is looked at.
         /// Formats other than `native` trust the signers listed by
-        /// `heim publisher list`, and need a build that includes them.
-        #[arg(long, value_enum, default_value = "native")]
-        format: FormatArg,
+        /// `heim publisher list`, and need a build that includes them. By
+        /// default `native`, or `oms` inside a skill installed with `heim add`.
+        #[arg(long, value_enum)]
+        format: Option<FormatArg>,
         /// The signature file, when it is not next to the content under a
         /// usual name. Not for `--format native`.
         #[arg(long)]
@@ -195,6 +198,50 @@ pub enum Command {
         #[command(subcommand)]
         action: AuthorityAction,
     },
+    /// Find skills to install. Alone, lists the publishers heim knows; with a
+    /// text, downloads their lists and shows the skills that match.
+    Search {
+        text: Option<String>,
+        /// Use this catalog file instead of the built-in list.
+        #[arg(long, value_name = "FILE")]
+        catalog: Option<PathBuf>,
+    },
+    /// Download signed skills, verify them and install them for your agents
+    /// (interactive terminal, passphrase).
+    Add {
+        /// `<publisher>/<skill>`, for example `nvidia/cuopt`. One publisher at
+        /// a time.
+        #[arg(required = true)]
+        skills: Vec<String>,
+        /// An agent name, `auto` (the agents found here) or `all`.
+        #[arg(long, default_value = "auto")]
+        agent: String,
+        /// Install below this folder instead, such as a project's
+        /// `.claude/skills`.
+        #[arg(long, conflicts_with = "agent")]
+        dir: Option<PathBuf>,
+        /// Use this catalog file instead of the built-in list.
+        #[arg(long, value_name = "FILE")]
+        catalog: Option<PathBuf>,
+        /// Download, verify and show what would happen, but change nothing.
+        /// Works without a terminal.
+        #[arg(long)]
+        plan: bool,
+    },
+    /// Replace installed skills with their latest signed version, after showing
+    /// what changed (interactive terminal, passphrase).
+    Update {
+        /// Skills to update; all of them when none is named.
+        skills: Vec<String>,
+        /// Show what would change, but change nothing. Works without a terminal.
+        #[arg(long)]
+        plan: bool,
+    },
+    /// Delete a skill installed with `add` and stop trusting it (interactive
+    /// terminal, passphrase).
+    Remove { skill: String },
+    /// List the skills installed with `add` and the trust state of each.
+    List,
     /// List, add or remove the publishers trusted through other signature
     /// formats (OpenSSF Model Signing, Sigstore), each limited to a scope.
     Publisher {
@@ -263,8 +310,9 @@ pub enum PublisherAction {
         /// Sigstore: the exact OIDC issuer that vouches for the identity.
         #[arg(long, requires = "identity", conflicts_with_all = ["key", "ca"])]
         issuer: Option<String>,
-        /// What it may sign for: `name:<file or folder name>`, `under:<path>`
-        /// or `any`. Repeat it for more than one.
+        /// What it may sign for: `name:<file or folder name>`, `under:<path>`,
+        /// `content:sha256:<digest>` for one exact version, or `any`. Repeat it
+        /// for more than one.
         #[arg(long, required = true)]
         scope: Vec<String>,
     },
@@ -515,6 +563,25 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
         Command::Anchor => cmd_anchor(&store, json),
         Command::Authority { action } => cmd_authority(&store, action, json),
         Command::Publisher { action } => cmd_publisher(&store, action, json),
+        Command::Search { text, catalog } => {
+            skills::search(&store, text.as_deref(), catalog.as_deref(), json)
+        }
+        Command::Add {
+            skills,
+            agent,
+            dir,
+            catalog,
+            plan,
+        } => {
+            let to = match &dir {
+                Some(dir) => skills::Destination::Folder(dir),
+                None => skills::Destination::Agents(&agent),
+            };
+            skills::add(&store, &skills, to, catalog.as_deref(), plan, json)
+        }
+        Command::Update { skills, plan } => skills::update(&store, &skills, plan, json),
+        Command::Remove { skill } => skills::remove(&store, &skill, json),
+        Command::List => skills::list(&store, json),
         Command::Uninstall { agent, purge } => cmd_uninstall(&store, agent, purge, json),
     }
 }
@@ -919,11 +986,15 @@ fn print_report(report: &Report) {
 fn cmd_verify(
     trust: &Trust<'_>,
     file: &Path,
-    format: FormatArg,
+    format: Option<FormatArg>,
     signature: Option<&Path>,
     json: bool,
 ) -> Result<u8> {
-    let report = match format.external() {
+    let installed = match (trust, format, signature) {
+        (Trust::Store(store), None, None) => skills::folder_of(store, file),
+        _ => None,
+    };
+    let report = match format.and_then(FormatArg::external) {
         Some(format) => {
             format.require()?;
             trust.external()?.verify(file, format, signature)
@@ -934,7 +1005,10 @@ fn cmd_verify(
                     .into(),
             ));
         }
-        None => trust.native()?.verify(file),
+        None => match &installed {
+            Some(dir) => skills::verify_inside(trust, file, dir)?,
+            None => trust.native()?.verify(file),
+        },
     };
     if json {
         println!(
@@ -953,9 +1027,17 @@ fn cmd_audit(trust: &Trust<'_>, root: &Path, formats: &[FormatArg], json: bool) 
         .then(|| trust.native())
         .transpose()?;
     let others: Vec<ExternalFormat> = formats.iter().filter_map(|f| f.external()).collect();
+    let installed = match trust {
+        Trust::Store(store) => skills::installed_dirs(store),
+        Trust::Bundle(_) => Vec::new(),
+    };
     let audit = match &native {
-        Some(verifier) if others.is_empty() => AuditReport::run(root, verifier)?,
-        _ => trust.external()?.audit(root, native.as_ref(), &others)?,
+        Some(verifier) if others.is_empty() && installed.is_empty() => {
+            AuditReport::run(root, verifier)?
+        }
+        _ => trust
+            .external()?
+            .audit(root, native.as_ref(), &others, &installed)?,
     };
     let trusted = audit.count(TrustState::Trusted);
     // The local store's audit log records the run; a bundle has none.
@@ -2105,7 +2187,7 @@ fn describe_method(method: &Method) -> Result<String> {
                 ""
             };
             Ok(format!(
-                "  CA      : {}\n  key id  : {}\n  Trusts EVERY signing certificate this CA issues, now or later.{expired}",
+                "  CA      : {}\n  key id  : {}{expired}",
                 ca.subject.escape_debug(),
                 ca.key_id
             ))
@@ -2186,8 +2268,14 @@ fn cmd_publisher(store: &TrustStore, action: PublisherAction, json: bool) -> Res
                 )));
             }
             let scopes: Vec<String> = publisher.scope.iter().map(PublisherScope::render).collect();
+            let every = match publisher.method {
+                Method::Certificate { .. } => {
+                    "\n  Trusts EVERY signing certificate this CA issues, now or later."
+                }
+                _ => "",
+            };
             let summary = format!(
-                "You are about to TRUST a publisher: what it signs will verify as TRUSTED within its scope.\n  name    : {name}\n  method  : {}\n{who}\n  scope   : {}\nOnly continue if you got this from the publisher through a channel you trust.",
+                "You are about to TRUST a publisher: what it signs will verify as TRUSTED within its scope.\n  name    : {name}\n  method  : {}\n{who}{every}\n  scope   : {}\nOnly continue if you got this from the publisher through a channel you trust.",
                 publisher.method.as_str(),
                 scopes.join(", ")
             );

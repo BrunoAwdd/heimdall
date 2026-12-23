@@ -21,5 +21,5 @@ jobs:
       - run: cargo test --locked --no-fail-fast --features sigstore
       - run: cargo clippy --all-targets --locked --features oms -- -D warnings
         if: matrix.os == 'ubuntu-latest'
-      - run: cargo test --locked --features oms --test external
+      - run: cargo test --locked --features oms --test external --test install
         if: matrix.os == 'ubuntu-latest'

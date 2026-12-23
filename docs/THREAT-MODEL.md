@@ -31,7 +31,13 @@
 | Private CA of a publisher issues a certificate to an attacker | **Not mitigated** beyond the scope you gave it: `--ca` trusts everything it issues. No CRL or OCSP; revoke the key or the CA with `heim revoke --key` |
 | Sigstore root withdrawn or rotated after you imported it | Bounded, not detected: verification stops when the import is older than its limit (90 days by default) |
 | Sigstore root file that was already bad or old when imported | **Not mitigated**: the import shows its SHA-256, the operator must get it from a client that checks it |
-| Older version, correctly signed by a publisher, put back | **Not detected**: still `TRUSTED` until you revoke one of its files |
+| Older version, correctly signed by a publisher, put back | Installed with `heim add`: `SCOPE_MISMATCH`, only the confirmed version is trusted. With a wider scope you gave: **not detected**, still `TRUSTED` until you revoke one of its files |
+| Publisher's repository taken over, without its signing key | `heim add` and `update` refuse: nothing the key did not sign is installed. An older signed version can be offered; `update` warns if you had it before, a first `add` cannot tell |
+| Publisher's signing key stolen, or a malicious publisher | **Not mitigated**: the signature is valid. Each version still needs your confirmation, with the changed files and the keyword scan in front of you |
+| Wrong key in the built-in catalog | **Not mitigated** beyond review of each entry and the key shown when you first add from that publisher |
+| Hostile repository attacking the download (paths, links, hooks, filters, size) | No checkout is made; unsafe paths, links and submodules are refused, and size and file count are limited. A flaw in `git` itself remains |
+| Agent running `heim add` by itself | Needs a terminal and the passphrase, like `sign`. `--plan` is allowed and changes nothing |
+| `heim.lock` edited | Cannot raise trust. `update` and `remove` touch only folders that are unmodified copies of a signed version heim installed |
 | Flaw in the optional verification libraries | Only builds with those features, and only commands that name the format |
 | `adapters/<name>.toml` records edited or planted | Cannot raise trust: a record only decides where the policy block is written or removed (custom entries need absolute paths and valid names; bad records are ignored). Not covered by the manifest |
 | Agent not supported, or does not read the installed file | Not covered: `install --file` can point at any markdown file, but nothing checks that the agent loads it. Advisory only |

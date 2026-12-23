@@ -119,9 +119,34 @@ Later, `heim status --json` has a `next_steps` list for you or your agent.
 | **An optional root anchor** | `heim anchor` shows how to pin your key and a minimum sequence in a file only an administrator can write, so a replaced authority or a rolled-back store fails too. Without root, everything works as before. |
 | **Revocation** | Revoke one document version or a whole key. |
 | **CI and teams** | `heim bundle export` writes the public half; CI verifies with `heim audit . --bundle .heimdall --pin <key id>`, with no key and no home folder. See [docs/CI.md](docs/CI.md). |
+| **An installer that refuses strangers** | `heim add nvidia/cuopt` downloads a skill, checks its signature and installs that exact version, after you confirm. See [below](#install-skills-signed-by-others). |
 | **Skills signed by others** | Optional: verify OpenSSF Model Signing folders and Sigstore bundles offline, only from publishers you name and only where you allow them. See [docs/FORMATS.md](docs/FORMATS.md). |
 | **Nine agents, any other by file** | Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, Windsurf, Goose, Amp, Grok; `install --file` for anything that reads a markdown file. |
-| **No telemetry, no network** | There is no such code, and the config file rejects `telemetry = true`. |
+| **No telemetry, no network of its own** | `heim` has no network code, and the config file rejects `telemetry = true`. Only `add`, `update` and `search` go online, by running the `git` you already have, when you type them. |
+
+## Install skills signed by others
+
+```sh
+heim search cuopt                 # find signed skills
+heim add nvidia/cuopt             # download, verify, show, ask, install for your agents
+heim list                         # what is installed, and whether it is still TRUSTED
+heim update                       # show what changed, then replace
+heim remove nvidia/cuopt
+```
+
+There is no Heimdall server. `heim` knows a short [list of publishers](catalog/) and where each
+keeps its skills; the skills stay in the publisher's own repository. Being on the list grants
+nothing: you see the key, you confirm with your passphrase, and only the exact version you
+confirmed becomes `TRUSTED`. Change one file, or put an older version back, and it stops being so.
+
+NVIDIA is the only publisher listed so far. Unsigned skills are refused. These commands need a
+build with the optional formats (it needs a C compiler) and `git`:
+
+```sh
+cargo install --locked --features sigstore --git https://github.com/BrunoAwdd/heimdall
+```
+
+Details are in the [reference](docs/REFERENCE.md#installing-skills).
 
 ## Supported agents
 

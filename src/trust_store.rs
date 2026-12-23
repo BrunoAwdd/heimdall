@@ -145,6 +145,10 @@ impl Paths {
     pub fn audit_dir(&self) -> PathBuf {
         self.config_dir.join("audit")
     }
+    /// What `heim add` installed, and from where.
+    pub fn lock_file(&self) -> PathBuf {
+        self.config_dir.join("heim.lock")
+    }
     pub fn private_key(&self) -> PathBuf {
         self.data_dir.join("private.key")
     }
@@ -990,6 +994,18 @@ impl TrustStore {
             )));
         }
         create_private_dir(&self.paths.authorities_dir())?;
+        write_atomic(&path, text.as_bytes(), 0o644)?;
+        self.seal(key)?;
+        Ok(())
+    }
+
+    /// Writes `publisher` whether or not there is one with its name, and
+    /// re-seals.
+    pub fn put_publisher(&self, key: &SigningKey, publisher: &Publisher) -> Result<()> {
+        let text = publisher.to_text()?;
+        self.load_external()?;
+        create_private_dir(&self.paths.authorities_dir())?;
+        let path = self.paths.authorities_dir().join(publisher.file_name());
         write_atomic(&path, text.as_bytes(), 0o644)?;
         self.seal(key)?;
         Ok(())

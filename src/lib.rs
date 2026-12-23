@@ -1,11 +1,14 @@
 pub mod adapters;
 pub mod anchor;
 pub mod audit;
+pub mod catalog;
 pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod external;
+pub mod fetch;
+pub mod install;
 pub mod keyfile;
 pub mod launcher;
 pub mod manifest;

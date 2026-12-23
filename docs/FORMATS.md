@@ -50,6 +50,7 @@ protects them too.
 | --- | --- |
 | `name:<name>` | a folder or file with exactly this name. For OMS the signer must also have signed it under this name |
 | `under:<folder>` | anything inside this folder on this machine |
+| `content:sha256:<digest>` | one exact version, anywhere. `heim add` uses this; the digest is in `heim verify --json` |
 | `any` | anything, anywhere |
 
 - `--ca` trusts **every** signing certificate that CA issues, now or later. Prefer `--key`
@@ -67,8 +68,8 @@ heim verify ./model --format oms --signature ./elsewhere/model.sig
 heim audit . --format native,oms,sigstore       # accept any of the three
 ```
 
-The format is never guessed. Without `--format`, only native `.sig` files count, exactly as
-before. The signature is looked for here, and finding more than one is an `ERROR` until you
+The format is never guessed. Without `--format`, only native `.sig` files count, except in
+skills you installed with [`heim add`](REFERENCE.md#installing-skills). The signature is looked for here, and finding more than one is an `ERROR` until you
 choose with `--signature`:
 
 | Format | Next to the content |
@@ -142,8 +143,9 @@ reference tool:
   ignored, and certificates must be valid **now**. A bundle stops verifying when its
   certificate expires.
 
-An older version of a skill, correctly signed, still verifies. Heimdall cannot know there is a
-newer one; revoke the old one if it matters.
+With a `name:`, `under:` or `any` scope, an older version of a skill, correctly signed, still
+verifies: Heimdall cannot know there is a newer one. Revoke the old one if it matters, or use
+`heim add`, which trusts one exact version.
 
 ## What is supported in Sigstore
 

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::manifest;
-use crate::signature::is_absolute_scope;
+use crate::signature::{is_absolute_scope, is_hex64};
 use crate::trust_store::Revocations;
 
 pub const SUFFIX: &str = ".publisher";
@@ -44,6 +44,10 @@ pub enum PublisherScope {
     Name(String),
     /// The file or folder is this one or somewhere below it.
     Under(String),
+    /// Exactly this version, wherever it is: the hex digest in the signature.
+    /// What `heim add` stores, so that a different version signed by the same
+    /// publisher, older or newer, needs a new decision.
+    Content(String),
 }
 
 impl PublisherScope {
@@ -69,9 +73,16 @@ impl PublisherScope {
                 )));
             }
             Ok(PublisherScope::Under(dir.to_owned()))
+        } else if let Some(digest) = text.strip_prefix("content:sha256:") {
+            if !is_hex64(digest) {
+                return Err(Error::Config(format!(
+                    "`{text}`: expected 64 lowercase hexadecimal digits"
+                )));
+            }
+            Ok(PublisherScope::Content(digest.to_owned()))
         } else {
             Err(Error::Config(format!(
-                "`{text}` is not a scope (use `name:<name>`, `under:<absolute path>` or `any`)"
+                "`{text}` is not a scope (use `name:<name>`, `under:<absolute path>`, `content:sha256:<digest>` or `any`)"
             )))
         }
     }
@@ -81,12 +92,14 @@ impl PublisherScope {
             PublisherScope::Any => "any".to_owned(),
             PublisherScope::Name(n) => format!("name:{n}"),
             PublisherScope::Under(d) => format!("under:{d}"),
+            PublisherScope::Content(d) => format!("content:sha256:{d}"),
         }
     }
 
     /// `path` must be canonical. `signed_name` is the name inside the
-    /// signature, for formats that have one.
-    pub fn permits(&self, path: &Path, signed_name: Option<&str>) -> bool {
+    /// signature, for formats that have one, and `digest` identifies the signed
+    /// content.
+    pub fn permits(&self, path: &Path, signed_name: Option<&str>, digest: &str) -> bool {
         match self {
             PublisherScope::Any => true,
             PublisherScope::Name(name) => {
@@ -94,6 +107,7 @@ impl PublisherScope {
                     && signed_name.is_none_or(|n| n == name)
             }
             PublisherScope::Under(dir) => path.starts_with(dir),
+            PublisherScope::Content(d) => d == digest,
         }
     }
 }
@@ -110,6 +124,27 @@ pub enum Method {
 }
 
 impl Method {
+    /// From the fields of a file, where exactly those of the method must be
+    /// there.
+    pub(crate) fn from_parts(
+        method: &str,
+        public_key: Option<String>,
+        ca: Option<String>,
+        identity: (Option<String>, Option<String>),
+    ) -> Result<Method> {
+        match (method, public_key, ca, identity) {
+            ("key", Some(public_key), None, (None, None)) => Ok(Method::Key { public_key }),
+            ("certificate", None, Some(ca), (None, None)) => Ok(Method::Certificate { ca }),
+            ("sigstore", None, None, (Some(identity), Some(issuer))) => {
+                Ok(Method::Sigstore { identity, issuer })
+            }
+            _ => Err(Error::Config(
+                "`method` must be key (with public_key), certificate (with ca) or sigstore (with identity and issuer), and nothing else"
+                    .into(),
+            )),
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Method::Key { .. } => "key",
@@ -184,24 +219,7 @@ impl Publisher {
         if f.version != 1 {
             return Err(Error::Config("unsupported version".into()));
         }
-        let method = match (
-            f.method.as_str(),
-            f.public_key,
-            f.ca,
-            (f.identity, f.issuer),
-        ) {
-            ("key", Some(public_key), None, (None, None)) => Method::Key { public_key },
-            ("certificate", None, Some(ca), (None, None)) => Method::Certificate { ca },
-            ("sigstore", None, None, (Some(identity), Some(issuer))) => {
-                Method::Sigstore { identity, issuer }
-            }
-            _ => {
-                return Err(Error::Config(
-                    "`method` must be key (with public_key), certificate (with ca) or sigstore (with identity and issuer), and nothing else"
-                        .into(),
-                ));
-            }
-        };
+        let method = Method::from_parts(&f.method, f.public_key, f.ca, (f.identity, f.issuer))?;
         let scope = f
             .scope
             .iter()
@@ -231,9 +249,16 @@ impl Publisher {
         toml::to_string(&file).map_err(|e| Error::Config(e.to_string()))
     }
 
-    /// The first scope that covers `path`, if any.
-    pub fn permits(&self, path: &Path, signed_name: Option<&str>) -> Option<&PublisherScope> {
-        self.scope.iter().find(|s| s.permits(path, signed_name))
+    /// The first scope that covers the content, if any.
+    pub fn permits(
+        &self,
+        path: &Path,
+        signed_name: Option<&str>,
+        digest: &str,
+    ) -> Option<&PublisherScope> {
+        self.scope
+            .iter()
+            .find(|s| s.permits(path, signed_name, digest))
     }
 }
 
@@ -348,14 +373,19 @@ mod tests {
     #[test]
     fn scopes_match_whole_components_and_both_names() {
         let under = PublisherScope::parse("under:/srv/skills").unwrap();
-        assert!(under.permits(Path::new("/srv/skills"), None));
-        assert!(under.permits(Path::new("/srv/skills/a/b"), None));
-        assert!(!under.permits(Path::new("/srv/skills-evil/a"), None));
+        assert!(under.permits(Path::new("/srv/skills"), None, ""));
+        assert!(under.permits(Path::new("/srv/skills/a/b"), None, ""));
+        assert!(!under.permits(Path::new("/srv/skills-evil/a"), None, ""));
         let name = PublisherScope::parse("name:a").unwrap();
-        assert!(name.permits(Path::new("/x/a"), Some("a")));
-        assert!(name.permits(Path::new("/x/a"), None));
-        assert!(!name.permits(Path::new("/x/a"), Some("b")));
-        assert!(!name.permits(Path::new("/x/b"), Some("a")));
+        assert!(name.permits(Path::new("/x/a"), Some("a"), ""));
+        assert!(name.permits(Path::new("/x/a"), None, ""));
+        assert!(!name.permits(Path::new("/x/a"), Some("b"), ""));
+        assert!(!name.permits(Path::new("/x/b"), Some("a"), ""));
+        let digest = "ab".repeat(32);
+        let exact = PublisherScope::parse(&format!("content:sha256:{digest}")).unwrap();
+        assert!(exact.permits(Path::new("/x"), Some("b"), &digest));
+        assert!(!exact.permits(Path::new("/x"), Some("b"), &"cd".repeat(32)));
+        assert!(PublisherScope::parse("content:sha256:AB").is_err());
     }
 
     #[test]
