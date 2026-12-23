@@ -13,7 +13,6 @@ The code is there. What is missing is to see it work in real agents:
 - [ ] The same in Gemini CLI, Qwen Code, Grok Build and OpenCode, where possible. 1.0 does not wait for it, and the release names
       those in which it was not tried.
 - [x] Measure Codex again with the current text of the policy ([what was measured](REFERENCE.md#what-was-measured)).
-- [ ] Run the [new attacks](../eval/README.md) with Claude Code and Codex, and write down the results.
 - [ ] A first weekly run of the [fuzz targets](../fuzz/README.md) without findings.
 - [ ] CI on macOS, then the release and `npm install -g @atcapital/heim` ([RELEASING.md](RELEASING.md)).
 
@@ -24,4 +23,5 @@ The code is there. What is missing is to see it work in real agents:
       [left out](REFERENCE.md#design-notes): an agent could use it.
 - [ ] `scan --ask` with OpenCode, Gemini CLI and Qwen Code, once each is known to run without tools.
 - [ ] More publishers in the [catalog](../catalog/README.md). Today there is NVIDIA.
+- [ ] Run the [new attacks](../eval/README.md) with Claude Code and Codex, and write down the results.
 - [ ] Attacks written against the answers of the agents, round after round.
