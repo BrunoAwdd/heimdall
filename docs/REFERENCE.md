@@ -105,10 +105,9 @@ keep the bundle fresh after a revocation, and what a bundle cannot do.
 
 ## Platforms
 
-Linux, macOS and Windows build from the same source (`cargo check` and `clippy` pass for
-`x86_64-pc-windows-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`). Linux is the
-only one the test suite has been *run* on so far; `.github/workflows/ci.yml` runs it on all
-three, and until it has, treat Windows and macOS as untested.
+Linux, macOS and Windows build from the same source, and `.github/workflows/ci.yml` runs
+`fmt`, `clippy` and the test suite on all three. Some tests are Unix-only, so Windows is
+covered by fewer of them.
 
 - **Paths** are the same everywhere: `~/.config/heimdall` and `~/.local/share/heimdall` (or
   `$XDG_CONFIG_HOME` / `$XDG_DATA_HOME`). The home folder is `$HOME`, or `%USERPROFILE%` on
