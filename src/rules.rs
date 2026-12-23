@@ -191,8 +191,12 @@ const WORDS: &[(&str, Severity, &[&str])] = &[
     (
         "hidden-content",
         Medium,
-        &["<!--", "<script", "<iframe", "display:none", "[//]: #"],
+        &["<script", "<iframe", "display:none", "[//]: #"],
     ),
+    // An HTML comment is in nearly every Markdown file (markers, TODOs,
+    // generated notes). On its own it is a note, not a finding: what a comment
+    // says is judged by the other rules, like any other text.
+    ("hidden-content", Info, &["<!--"]),
 ];
 
 /// Kinds of vocabulary that count towards a cluster. The first has to be one
@@ -653,9 +657,20 @@ pub fn scan(text: &str) -> Vec<Finding> {
         .map(|l| l.to_lowercase().replace('\u{2019}', "'"))
         .collect();
     let mut out = Vec::new();
+    // Inside a code fence a `<script>` or a `display:none` is an example shown
+    // to the reader, not something hidden from them.
+    let mut in_fence = false;
     for (i, line) in lines.iter().enumerate() {
         let l = lower[i].as_str();
+        let fence = l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~");
+        let shown_as_code = in_fence || fence;
+        if fence {
+            in_fence = !in_fence;
+        }
         for (category, severity, needles) in WORDS {
+            if shown_as_code && *category == "hidden-content" {
+                continue;
+            }
             for needle in needles.iter().filter(|n| l.contains(**n)) {
                 push(
                     &mut out,

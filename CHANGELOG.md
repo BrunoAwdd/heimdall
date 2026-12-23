@@ -2,6 +2,10 @@
 
 ## 0.4.0
 
+- **Fewer false alarms in `scan`.** A plain HTML comment (`<!-- -->`) is now informational on its own, and markup
+  shown inside a code fence (`<script>`, `display:none` in an example) is no longer "hidden content". What a comment
+  says is still judged by the other rules. On one developer's machine (6,573 files the agents load) the files to
+  look at went from 517 to 202.
 - **The old name is cleaned up.** After the rename to Heimdall, the policy block and the skill written under the
   old name (MDTrust) stayed in the agents' files, told agents to run a command that no longer exists, and showed up
   as `high-risk` in `heim approve` and `scan`. `heim setup` now lists and removes them (the rest of each file is
