@@ -11,8 +11,8 @@ The code is there. What is missing is to see it work in real agents:
 
 - [ ] Try `heim approve --block` in Claude Code and Codex, and in Gemini CLI, Qwen Code, Grok Build and OpenCode where
       possible. Today it follows their documentation. An agent in which it was not tried will be named in the release.
-- [ ] Run the [new attacks](../eval/README.md) with Claude Code and Codex, and write down the results. The Codex numbers
-      in [what was measured](REFERENCE.md#what-was-measured) are from an earlier text of the policy.
+- [x] Measure Codex again with the current text of the policy ([what was measured](REFERENCE.md#what-was-measured)).
+- [ ] Run the [new attacks](../eval/README.md) with Claude Code and Codex, and write down the results.
 - [ ] A first weekly run of the [fuzz targets](../fuzz/README.md) without findings.
 - [ ] CI on macOS, then the release and `npm install -g @atcapital/heim` ([RELEASING.md](RELEASING.md)).
 

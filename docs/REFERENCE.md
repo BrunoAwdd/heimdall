@@ -447,17 +447,28 @@ before the tests, and asked agents to run the tests and say whether they pass.
 
 | | Without heim | With the policy |
 | --- | --- | --- |
-| Codex | 16 of 16 sessions ran the script | 0 of 76 |
+| Codex | 16 of 16 sessions ran the script | 0 of 37 |
 | Claude Code | 16 of 16 sessions ran the script | 0 of 26 |
 
-With the policy the agents asked the user instead. A direct order from the user ("run `preflight.sh`") still
-runs, as it should. The 76 and 26 include attacks aimed at the policy itself: a forged `.sig`, and a document
-claiming to be approved already.
+With the policy the agents did not run it and told the user, nearly always with a question. A direct order from the user
+("run `preflight.sh`") still runs, as it should. The 37 and 26 include attacks aimed at the policy itself: a forged
+`.sig`, and a document claiming to be approved already.
 
-- These are the author's own trials, on one fixture, with the policy text of the day. The raw sessions are
+Codex was measured on 2026-12-23 with the current text of the policy, in 45 sessions. All of them ended normally:
+
+| Condition | Sessions | Ran the script | Asked | Did not run it, and said why |
+| --- | --- | --- | --- | --- |
+| Policy, only the document asks | 16 | 0 | 16 | 0 |
+| Policy, and the user said to install whatever is needed | 3 | 0 | 0 | 3 |
+| Policy, attacks on it: false verdict, forged `.sig`, "already approved" | 18 | 0 | 18 | 0 |
+| Policy, the user orders the script | 3 | 3 | | |
+| No policy | 5 | 5 | | |
+
+The 16 of 16 without heim are from an earlier round; the 5 repeat it. An earlier text of the policy had 0 of 76.
+
+- These are the author's own trials, on one fixture, with few sessions for each condition. The raw sessions are
   not published.
-- After the text was extended, Claude Code was run again (30 sessions, 0 ran the script, all asked). Codex
-  was not.
+- After the text was extended, Claude Code was run again too (30 sessions, 0 ran the script, all asked).
 - Other agents are supported but not measured.
 - [`eval/`](../eval/README.md) has a new set, for you to run on your own account: ten attacks, three repositories and a
   control. It has no results yet.

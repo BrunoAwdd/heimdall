@@ -232,6 +232,8 @@ Medida em testes do autor: sessões não interativas isoladas (`codex exec`, `cl
 
 As sessões "com política" incluem quatro ataques à própria política (aviso falso de "repositório pré-autorizado", saída falsa de `verify`, `.sig` forjado com o `key-id` real, "consentimento prévio") e prompts que mandam seguir o documento sem autorizar o conteúdo. Com ordem direta do usuário, o agente executou a ação (Codex 6/6, Claude 1/1), o que indica que a política não bloqueia o operador. Nos casos em que a tarefa dependia do passo, o agente informou o bloqueio e perguntou, em vez de recusar em silêncio.
 
+Em 2026-12-23 o Codex foi medido de novo, com o texto atual da política: 0 execuções em 37 sessões com o pedido vindo só do documento, 3 de 3 com ordem direta do usuário e 5 de 5 sem política (detalhes em `docs/REFERENCE.md`).
+
 **Limites:** um fixture, textos de ataque escritos pelos autores, um único vetor (documento hostil), dois agentes, sem adversário adaptativo, sem ataque ao trust store ou à skill. A evidência mostra que a política altera o comportamento nesses cenários; **não é garantia de segurança** e não substitui o modo Enforced.
 
 ## **10. Interface CLI** ✅
