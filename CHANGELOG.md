@@ -2,6 +2,14 @@
 
 ## 0.4.0
 
+- **`heim approve --block`**: while something the agent loads is not as you approved it, every action it tries is
+  stopped, until you approve again. For Claude Code, Codex, Gemini CLI, Qwen Code and Grok Build, with what each of them
+  [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed
+  settings of an administrator, `enforced`.
+- The warning when a session starts also works in Codex, Gemini CLI and Qwen Code.
+- **`heim changes --diff`** shows the lines that an update of a plugin changed.
+- `grok` is now Grok Build, xAI's own CLI, with its skills folder. Run `heim setup` to add the skill.
+- `scan` reports settings that switch off all hooks (`disableAllHooks`).
 - **The skill can review what the machine loads.** Asked "is it safe to approve?" or "what changed?", the agent reads
   `heim changes` and `heim scan --global`, reviews one copy of each high-risk group through `heim review`, and reports
   the risks in plain words, most important first. It never runs `heim approve`: that needs your passphrase.
@@ -20,7 +28,7 @@
   npm package `@atcapital/heim`. They include the OMS and Sigstore formats.
 - **`heim approve` and `heim changes`**: remember what the agents on this machine load, as a signed list of
   digests, and report what is new or different: instructions, skills, plugins, hooks and MCP servers.
-  Claude Code checks it when a session starts. `scan --global` shows it too, exits with 20 when
+  The agent checks it when a session starts. `scan --global` shows it too, exits with 20 when
   something changed, and has `approved` in its JSON.
 - **OpenSSF Model Signing** (#1): `heim verify <folder> --format oms` checks a whole skill or
   plugin folder signed by another tool with a public key or a private CA. Needs a build with

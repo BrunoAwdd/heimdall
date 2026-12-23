@@ -2,12 +2,16 @@
 //! what is different from the last time the operator looked.
 
 use super::*;
-use crate::approved::{self, Approved, Change, Kinds, Seen, date};
-use crate::hook;
+use crate::approved::{self, Approved, Change, Kinds, date};
+use crate::diff;
+use crate::hook::{self, Host};
+use crate::platform;
 use crate::scan::{FileScan, TrustOf};
 
 /// Lines of `heim changes`; the rest is counted.
 const SHOWN: usize = 40;
+/// Lines of the difference in one file.
+const DIFF_LINES: usize = 200;
 /// Lines of the message when a session starts.
 const SHOWN_IN_HOOK: usize = 6;
 
@@ -49,6 +53,25 @@ impl Looked {
                 a.at,
                 a.what
             );
+        }
+    }
+
+    fn print_diff(&self) {
+        if !self.counts() {
+            return;
+        }
+        println!("\n{}", self.line());
+        match self.change.texts() {
+            Some((old, new)) => diff::lines(&old, &new, DIFF_LINES)
+                .iter()
+                .for_each(|l| println!("  {l}")),
+            None if self.change.change == Kinds::New => {
+                println!(
+                    "  new; read it with `heim review {}`",
+                    self.change.path.display()
+                );
+            }
+            None => println!("  the version you approved is not on this machine any more"),
         }
     }
 
@@ -157,6 +180,9 @@ impl Since {
                     n => println!("{n} file(s) new or changed since you approved it on {day}:"),
                 }
                 print_changes(changes, unread);
+                if changes.iter().any(|c| c.change.texts().is_some()) {
+                    println!("`heim changes --diff` shows the lines that differ.");
+                }
                 if n > 0 {
                     println!("Look at them (`heim review <file>`), then `heim approve`.");
                 }
@@ -181,6 +207,20 @@ fn print_changes(changes: &[Looked], unread: &[String]) {
     }
 }
 
+/// `heim changes --diff`.
+pub(super) fn diff(store: &TrustStore) -> Result<u8> {
+    let trust = skills::trust_of(store).ok();
+    let since = since(store, trust.as_ref().map(|t| t as &TrustOf<'_>));
+    if let Since::Approved { changes, .. } = &since {
+        changes.iter().take(SHOWN).for_each(Looked::print_diff);
+        if changes.len() > SHOWN {
+            println!("\nand {} more files", changes.len() - SHOWN);
+        }
+        println!();
+    }
+    finish(since, false)
+}
+
 pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<u8> {
     let trust = skills::trust_of(store).ok();
     let trust = trust.as_ref().map(|t| t as &TrustOf<'_>);
@@ -192,6 +232,10 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
         // Anything else would be shown as a failure of the hook.
         return Ok(0);
     }
+    finish(since, json)
+}
+
+fn finish(since: Since, json: bool) -> Result<u8> {
     match since {
         Since::Broken(e) => Err(e),
         Since::Nothing if !json => Err(Error::Refused(
@@ -241,35 +285,131 @@ fn hook_answer(since: &Since) -> Option<Value> {
     }
 }
 
+/// What `heim changes --block` ends with: 0 lets the action pass, 2 stops it.
+/// Whatever keeps heim from comparing stops it too.
+pub(super) fn block(store: &TrustStore) -> u8 {
+    let trust = skills::trust_of(store).ok();
+    let files = match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>)) {
+        Since::Nothing | Since::Broken(_) => 0,
+        Since::Approved { changes, .. } => match changes.iter().filter(|c| c.counts()).count() {
+            0 => return 0,
+            n => n,
+        },
+    };
+    eprintln!("{}", hook::stopped(files));
+    2
+}
+
+/// Reads what the agent sends to a hook, and forgets it: an agent that cannot
+/// write all of it may take the hook for one that failed.
+pub(super) fn with_stdin_read<T>(work: impl FnOnce() -> T) -> T {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return work();
+    }
+    let (done, all_read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = done.send(());
+    });
+    let result = work();
+    let _ = all_read.recv_timeout(std::time::Duration::from_secs(2));
+    result
+}
+
 // ---- approve ----
 
-fn settings_file(store: &TrustStore) -> PathBuf {
-    store.paths.claude_dir.join("settings.json")
+/// The agents in use that heim can put a hook into, with the file it goes to.
+fn hosts(store: &TrustStore) -> Vec<(&'static Host, PathBuf)> {
+    let agents = adapters::resolve(&store.paths).into_iter();
+    agents
+        .filter_map(|a| Some((Host::of(&a.name)?, a.target.parent()?.to_owned())))
+        .filter(|(_, folder)| folder.is_dir())
+        .map(|(host, folder)| (host, folder.join(host.file)))
+        .collect()
 }
 
-fn hook_command() -> Result<String> {
+fn own_program() -> Result<String> {
     let program = std::env::current_exe().map_err(|e| Error::io(Path::new("heim"), e))?;
-    hook::command_for(&program)
+    hook::word_for(&program)
 }
 
-pub(super) fn approve(store: &TrustStore, no_hook: bool, json: bool) -> Result<u8> {
+/// What is to be written into the settings of one agent.
+struct Edit {
+    host: &'static Host,
+    path: PathBuf,
+    old: Option<String>,
+    /// `None` when nothing is left to keep the file for.
+    new: Option<String>,
+    does: Does,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Does {
+    Nothing,
+    Warns,
+    Blocks,
+}
+
+/// What the settings will be, before anything is asked. `block` is `None` when
+/// the user did not say: then each agent stays as it is. Also says which agents
+/// have to stay without.
+fn plan_hooks(store: &TrustStore, block: Option<bool>) -> Result<(Vec<Edit>, Vec<String>)> {
+    let program = own_program()?;
+    let (mut edits, mut without) = (Vec::new(), Vec::new());
+    for (host, path) in hosts(store) {
+        let old = policy::read_existing(&policy::resolve(&path))?;
+        let text = old.clone().unwrap_or_default();
+        let block = block.unwrap_or_else(|| hook::has_block(&text));
+        let new = match host.takes(block) {
+            true => hook::set(host, &text, &program, block),
+            false => hook::remove(&text),
+        };
+        match new {
+            Ok(new) if new == text => {}
+            Ok(new) => edits.push(Edit {
+                host,
+                path,
+                old,
+                new: (!is_left_over(host, &new)).then_some(new),
+                does: match (block, host.takes(false)) {
+                    (true, _) => Does::Blocks,
+                    (false, true) => Does::Warns,
+                    (false, false) => Does::Nothing,
+                },
+            }),
+            Err(e) if host.agent == "claude" => return Err(e),
+            Err(e) => without.push(format!("{}: {e}", host.agent)),
+        }
+    }
+    Ok((edits, without))
+}
+
+/// A file that heim made, without what heim put into it.
+fn is_left_over(host: &Host, text: &str) -> bool {
+    host.only_hooks && text.split_whitespace().collect::<String>() == "{}"
+}
+
+fn agents(edits: &[Edit], does: Does) -> Vec<&'static str> {
+    let which = edits.iter().filter(|e| e.does == does);
+    which.map(|e| e.host.agent).collect()
+}
+
+pub(super) fn approve(
+    store: &TrustStore,
+    no_hook: bool,
+    block: Option<bool>,
+    json: bool,
+) -> Result<u8> {
     require_init(store)?;
     require_terminal()?;
     verified_store(store)?;
     let trust = trust_for_scan(store);
     let trust = trust.as_ref().map(|t| t as &TrustOf<'_>);
     let mut seen = approved::observe(&store.paths);
-
-    // What the settings will be, before anything is asked.
-    let settings = settings_file(store);
-    let edit = match no_hook || !store.paths.claude_dir.is_dir() {
-        true => None,
-        false => {
-            let old = policy::read_existing(&policy::resolve(&settings))?;
-            let text = old.clone().unwrap_or_default();
-            let new = hook::add(&text, &hook_command()?)?;
-            (new != text).then_some((old, new))
-        }
+    let (edits, without) = match no_hook {
+        true => Default::default(),
+        false => plan_hooks(store, block)?,
     };
 
     let before = match approved::load(store) {
@@ -286,7 +426,7 @@ pub(super) fn approve(store: &TrustStore, no_hook: bool, json: bool) -> Result<u
         }
         Some(list) => {
             let differences = approved::changes(&list.files, &seen);
-            if differences.is_empty() && edit.is_none() {
+            if differences.is_empty() && edits.is_empty() {
                 println!(
                     "Nothing changed since you approved it on {}.",
                     date(list.at)
@@ -301,74 +441,222 @@ pub(super) fn approve(store: &TrustStore, no_hook: bool, json: bool) -> Result<u
             print_changes(&looked, &seen.unread);
         }
     }
+    for why in &without {
+        println!("No check for {why}");
+    }
 
     let total: usize = seen.files.values().map(|f| f.len()).sum();
     let mut summary = format!(
         "\nYou are about to approve what the agents on this machine load now: {total} file(s) and folders.\n\
          heim will tell you when any of it changes. It does not make a file TRUSTED, and it does not say that a file is safe."
     );
-    if edit.is_some() {
+    let [warned, blocked, freed] =
+        [Does::Warns, Does::Blocks, Does::Nothing].map(|d| agents(&edits, d).join(", "));
+    if !warned.is_empty() {
         summary.push_str(&format!(
-            "\nIt also adds a check to {}, so that Claude Code tells you when a session starts (`--no-hook` leaves it out).",
-            settings.display()
+            "\nIt also adds a check to the settings of {warned}, which tells you when a session starts (`--no-hook` leaves it out)."
+        ));
+    }
+    if !blocked.is_empty() {
+        summary.push_str(&format!(
+            "\nIt also adds a check to the settings of {blocked}, which stops every action of the agent while something is not as you approved it, until you run `heim approve` again (`--no-block` takes that back)."
+        ));
+    }
+    if !freed.is_empty() {
+        summary.push_str(&format!(
+            "\nIt takes the check out of the settings of {freed}."
         ));
     }
     if !confirm(&summary)? {
         return Err(Error::Refused("nothing was approved or changed".into()));
     }
     let key = unlock(store)?;
-    if let Some((old, new)) = &edit {
-        install_hook(&settings, old.as_deref(), new, &mut seen)?;
+    for e in &edits {
+        let now = policy::read_existing(&policy::resolve(&e.path))?;
+        if now != e.old || !seen.holds(&e.path, e.old.as_deref()) {
+            return Err(Error::Refused(format!(
+                "{} changed while you were looking; nothing was approved, run it again",
+                e.path.display()
+            )));
+        }
+        seen.put(&e.path, e.new.as_deref());
     }
+    // First the list: a check that already runs would find the new settings
+    // before it knows them.
     let list = approved::save(store, seen.files, &key, now()?)?;
     log_event(store, "approve", json!({ "files": list.count() }));
+    edits.iter().try_for_each(write_hooks)?;
     if json {
         println!(
             "{}",
-            json!({ "approved": list.count(), "hook_added": edit.is_some() })
+            json!({ "approved": list.count(), "warns": agents(&edits, Does::Warns), "blocks": agents(&edits, Does::Blocks) })
         );
-    } else {
+        return Ok(0);
+    }
+    println!("Approved. `heim changes` shows what is different from now on.");
+    if !warned.is_empty() {
+        println!("Tells you when a session starts: {warned}.");
+    }
+    if !blocked.is_empty() {
         println!(
-            "Approved. `heim changes` shows what is different from now on{}.",
-            match edit {
-                Some(_) => ", and Claude Code tells you when a session starts",
-                None => "",
-            }
+            "Stops every action after a change: {blocked}. Restart the sessions that are open."
         );
+        let open = edits
+            .iter()
+            .filter(|e| e.does == Does::Blocks && !e.host.is_strict());
+        let open: Vec<&str> = open.map(|e| e.host.agent).collect();
+        if !open.is_empty() {
+            println!(
+                "  In {} an action passes when the check itself fails or takes too long.",
+                open.join(", ")
+            );
+        }
+    }
+    if edits
+        .iter()
+        .any(|e| e.host.agent == "codex" && e.new.is_some())
+    {
+        println!("Codex does not run a new check until you trust it: open Codex and type /hooks.");
     }
     Ok(0)
 }
 
-/// Writes the settings the operator agreed to and puts exactly those into the
-/// list, unless the file changed since it was read.
-fn install_hook(settings: &Path, old: Option<&str>, new: &str, seen: &mut Seen) -> Result<()> {
-    let path = policy::resolve(settings);
-    if policy::read_existing(&path)?.as_deref() != old || !seen.holds(settings, old) {
-        return Err(Error::Refused(format!(
-            "{} changed while you were looking; nothing was approved, run it again",
-            settings.display()
-        )));
+fn write_hooks(edit: &Edit) -> Result<()> {
+    let path = policy::resolve(&edit.path);
+    let Some(new) = &edit.new else {
+        return std::fs::remove_file(&path).map_err(|e| Error::io(&path, e));
+    };
+    if let Some(old) = &edit.old {
+        // Not a copy with entries of heim in it.
+        if hook::remove(old)? == *old {
+            policy::backup_once(&path)?;
+        }
+    } else if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| Error::io(folder, e))?;
     }
-    if old.is_some() {
-        policy::backup_once(&path)?;
+    write_atomic(&path, new.as_bytes(), policy::existing_mode(&path))
+}
+
+pub(super) fn remove_hook(store: &TrustStore, agent: &str) -> Result<()> {
+    for (host, path) in hosts(store).into_iter().filter(|(h, _)| h.agent == agent) {
+        let path = policy::resolve(&path);
+        let Some(text) = policy::read_existing(&path)? else {
+            continue;
+        };
+        // Not ours to complain about when heim never wrote in it.
+        if !text.contains("changes --hook") && !text.contains("changes --block") {
+            continue;
+        }
+        let new = hook::remove(&text)?;
+        if is_left_over(host, &new) {
+            std::fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
+        } else if new != text {
+            write_atomic(&path, new.as_bytes(), policy::existing_mode(&path))?;
+        }
     }
-    write_atomic(&path, new.as_bytes(), policy::existing_mode(&path))?;
-    seen.put_settings(settings, new);
     Ok(())
 }
 
-pub(super) fn remove_hook(store: &TrustStore) -> Result<()> {
-    let path = policy::resolve(&settings_file(store));
-    let Some(text) = policy::read_existing(&path)? else {
-        return Ok(());
+// ---- status ----
+
+/// What the hooks of heim do in `agent`; `enforced` when an administrator set
+/// them up where the user, and so the agent, cannot take them out.
+pub(super) fn hook_state(store: &TrustStore, agent: &str) -> Option<&'static str> {
+    let host = Host::of(agent)?;
+    if agent == "claude"
+        && let Some(folder) = platform::claude_managed_dir()
+        && let Ok((_, guard)) = platform::system_anchor()
+        && enforced_in(host, &folder, &guard)
+    {
+        return Some("enforced");
+    }
+    let (_, path) = hosts(store).into_iter().find(|(h, _)| h.agent == agent)?;
+    let text = policy::read_existing(&policy::resolve(&path)).ok()??;
+    let mode = hook::mode(host, &text, &own_program().ok()?);
+    (mode != hook::Mode::None).then_some(mode.as_str())
+}
+
+/// Whether the settings in `folder` start heim before every action, and only
+/// `guard` can change them and the program.
+fn enforced_in(host: &Host, folder: &Path, guard: &platform::Guard) -> bool {
+    let mut files = vec![folder.join("managed-settings.json")];
+    let more = std::fs::read_dir(folder.join("managed-settings.d")).into_iter();
+    files.extend(
+        more.flatten()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                name.ends_with(".json") && !name.starts_with('.')
+            }),
+    );
+    let texts: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .filter_map(|f| Some((f.clone(), std::fs::read_to_string(f).ok()?)))
+        .collect();
+    let off = |text: &str| {
+        serde_json::from_str::<Value>(text).is_ok_and(|v| v["disableAllHooks"] == true)
     };
-    // Not ours to complain about when heim never wrote in it.
-    if !text.contains("changes --hook") {
-        return Ok(());
+    let safe = |path: &Path| platform::check_protected(path, guard).is_ok();
+    !texts.iter().any(|(_, t)| off(t))
+        && texts.iter().any(|(file, text)| {
+            let mut programs = hook::blocking_programs(host, text).into_iter();
+            safe(file) && programs.any(|p| safe(Path::new(&p)))
+        })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn enforced_only_where_the_user_cannot_change_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("managed");
+        std::fs::create_dir_all(folder.join("managed-settings.d")).unwrap();
+        for d in [tmp.path(), &folder, &folder.join("managed-settings.d")] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let guard = platform::Guard {
+            owner: std::fs::metadata(tmp.path()).unwrap().uid(),
+            top: tmp.path().to_owned(),
+        };
+        let claude = Host::of("claude").unwrap();
+        let check = || enforced_in(claude, &folder, &guard);
+        let put = |file: &Path, text: &str, mode: u32| {
+            std::fs::write(file, text).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        assert!(!check());
+        let program = tmp.path().join("heim");
+        let word = hook::word_for(&program).unwrap();
+        let settings = folder.join("managed-settings.d/heim.json");
+        put(&program, "", 0o755);
+        put(
+            &settings,
+            &hook::set(claude, "", &word, true).unwrap(),
+            0o644,
+        );
+        assert!(check());
+        put(&program, "", 0o777);
+        assert!(!check());
+        put(&program, "", 0o755);
+        put(
+            &settings,
+            &hook::set(claude, "", &word, false).unwrap(),
+            0o644,
+        );
+        assert!(!check());
+        put(
+            &settings,
+            &hook::set(claude, "", &word, true).unwrap(),
+            0o644,
+        );
+        put(
+            &folder.join("managed-settings.json"),
+            r#"{"disableAllHooks": true}"#,
+            0o644,
+        );
+        assert!(!check());
     }
-    let new = hook::remove(&text)?;
-    if new != text {
-        write_atomic(&path, new.as_bytes(), policy::existing_mode(&path))?;
-    }
-    Ok(())
 }

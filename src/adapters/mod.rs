@@ -155,9 +155,9 @@ pub fn builtin(p: &Paths) -> Vec<Agent> {
             "grok",
             p.home.join(".grok"),
             "AGENTS.md",
-            None,
-            Source::Community,
-            "path of the community grok-cli; xAI's official CLI documents no global file (use `install --file` if yours differs)",
+            Some("skills"),
+            Source::Documented,
+            "Grok Build, xAI's own CLI; the community's grok-cli reads the same file",
             &["grok"],
         ),
     ]

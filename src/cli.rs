@@ -193,20 +193,38 @@ pub enum Command {
     /// Remember what the agents on this machine load now, so that heim can tell
     /// when any of it changes: instructions, skills, plugins, hooks and MCP
     /// servers. Shows what is new since last time and signs the list with your
-    /// key (interactive terminal, passphrase). Claude Code then checks it
-    /// whenever a session starts. Nothing becomes TRUSTED by it.
+    /// key (interactive terminal, passphrase). Claude Code, Codex, Gemini CLI
+    /// and Qwen Code then check it whenever a session starts. Nothing becomes
+    /// TRUSTED by it.
     Approve {
-        /// Do not add the check to Claude Code's settings.json.
-        #[arg(long)]
+        /// Do not touch the settings of the agents.
+        #[arg(long, conflicts_with_all = ["block", "no_block"])]
         no_hook: bool,
+        /// Also stop every action of these agents, and of Grok Build, while
+        /// something they load is not as you approved it. Stays on until
+        /// --no-block.
+        #[arg(long, conflicts_with = "no_block")]
+        block: bool,
+        /// Only warn again.
+        #[arg(long)]
+        no_block: bool,
     },
     /// Show what changed since `heim approve` (reads only).
     /// Exit code: 0 nothing, 20 something changed.
     Changes {
-        /// Answer in the form Claude Code expects when a session starts, and
-        /// say nothing when nothing changed.
+        /// For the hooks of an agent: answer in the form it expects when a
+        /// session starts, and say nothing when nothing changed.
         #[arg(long)]
         hook: bool,
+        /// For the hooks of an agent, before an action: exit code 0 lets it
+        /// pass, 2 stops it.
+        #[arg(long, conflicts_with = "hook")]
+        block: bool,
+        /// Also show the lines that differ, for plugins whose approved version
+        /// is still on disk. It prints what the files say: for you to read,
+        /// not for an agent.
+        #[arg(long, conflicts_with_all = ["hook", "block"])]
+        diff: bool,
     },
     /// Show trust store and agent integration status.
     Status,
@@ -440,6 +458,11 @@ fn now() -> Result<u64> {
 /// mapped to 1; no failure path can yield a TRUSTED result.
 pub fn run(cli: Cli) -> u8 {
     let json = cli.json;
+    // An agent lets the action pass on any other code.
+    let failed = match cli.command {
+        Command::Changes { block: true, .. } => 2,
+        _ => 1,
+    };
     // With a bundle nothing local is needed: no home folder, no store.
     let result = match standalone(&cli.command, json) {
         Some(result) => result,
@@ -455,7 +478,7 @@ pub fn run(cli: Cli) -> u8 {
             } else {
                 eprintln!("error: {e}");
             }
-            1
+            failed
         }
     }
 }
@@ -590,8 +613,22 @@ fn execute(command: Command, store: TrustStore, json: bool) -> Result<u8> {
                 cmd_scan(&store, &path, all, json, ask)
             }
         }
-        Command::Approve { no_hook } => approve::approve(&store, no_hook, json),
-        Command::Changes { hook } => approve::changes(&store, hook, json),
+        Command::Approve {
+            no_hook,
+            block,
+            no_block,
+        } => {
+            let block = (block || no_block).then_some(block);
+            approve::approve(&store, no_hook, block, json)
+        }
+        Command::Changes { block: true, .. } => {
+            Ok(approve::with_stdin_read(|| approve::block(&store)))
+        }
+        Command::Changes { hook: true, .. } => {
+            approve::with_stdin_read(|| approve::changes(&store, true, json))
+        }
+        Command::Changes { diff: true, .. } => approve::diff(&store),
+        Command::Changes { .. } => approve::changes(&store, false, json),
         Command::Status => cmd_status(&store, json),
         Command::Revoke { file, key } => match (file, key) {
             (Some(file), None) => cmd_revoke(&store, &file, json),
@@ -1231,7 +1268,7 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                     (st, trust)
                 }
             };
-            json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust, "legacy": has_legacy(a) })
+            json!({ "agent": a.name, "detected": a.detected(), "source": a.source, "target": target, "policy": state, "skill": skill_state, "skill_trust": skill_trust, "legacy": has_legacy(a), "on_change": approve::hook_state(store, &a.name) })
         })
         .collect();
     let anchor = if initialized {
@@ -1489,12 +1526,15 @@ fn cmd_status(store: &TrustStore, json: bool) -> Result<u8> {
                 continue;
             }
             println!(
-                "{:<12}: policy {} ({}); skill {} [{}]",
+                "{:<12}: policy {} ({}); skill {} [{}]{}",
                 a["agent"].as_str().unwrap_or(""),
                 a["policy"].as_str().unwrap_or(""),
                 a["target"].as_str().unwrap_or(""),
                 a["skill"].as_str().unwrap_or(""),
-                a["skill_trust"].as_str().unwrap_or("")
+                a["skill_trust"].as_str().unwrap_or(""),
+                a["on_change"]
+                    .as_str()
+                    .map_or(String::new(), |s| format!("; on a change: {s}"))
             );
         }
     }
@@ -2016,9 +2056,7 @@ fn cmd_uninstall(store: &TrustStore, agent: String, purge_all: bool, json: bool)
         {
             eprintln!("warning: {e}");
         }
-        if adapter.name == "claude"
-            && let Err(e) = approve::remove_hook(store)
-        {
+        if let Err(e) = approve::remove_hook(store, &adapter.name) {
             eprintln!("warning: {e}");
         }
         log_event(

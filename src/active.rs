@@ -69,6 +69,7 @@ const NAMES_IN: &[(&str, &str)] = &[
     (".gemini", "settings.json"),
     (".qwen", "settings.json"),
     (".codex", "config.toml"),
+    (".grok", "config.toml"),
 ];
 /// Parts of a file where `command` and `url` mean what they say.
 const SECTIONS: &[&str] = &[
@@ -98,6 +99,7 @@ const LOOSE: &[(&str, &str)] = &[
     ("sandbox_mode", "danger-full-access"),
     ("approvalMode", "yolo"),
     ("amp.dangerouslyAllowAll", "true"),
+    ("disableAllHooks", "true"),
 ];
 
 pub fn is_config(path: &Path) -> bool {
@@ -108,7 +110,12 @@ pub fn is_config(path: &Path) -> bool {
             .to_owned()
     };
     let (file, folder) = (name(Some(path)), name(path.parent()));
-    NAMES.contains(&file.as_str()) || NAMES_IN.contains(&(folder.as_str(), file.as_str()))
+    let grok_hooks = folder == "hooks"
+        && file.ends_with(".json")
+        && name(path.parent().and_then(Path::parent)) == ".grok";
+    grok_hooks
+        || NAMES.contains(&file.as_str())
+        || NAMES_IN.contains(&(folder.as_str(), file.as_str()))
 }
 
 /// Every entry of the file at `path` with this text, or why it cannot be read.

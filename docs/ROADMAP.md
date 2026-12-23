@@ -13,23 +13,20 @@ What is done is in the [changelog](../CHANGELOG.md). What each defence covers, a
 
 ## Next: block, not only warn
 
-Today the agent has to cooperate. The aim is a check it cannot skip.
-
-- [ ] Find out what the hooks of each agent can really stop, starting with Claude Code (`PreToolUse`,
-      `UserPromptSubmit`) and Codex.
-- [ ] Hold the agent's actions while something it loads is not as you approved it.
-- [ ] Look at an update of a plugin before it replaces the old one, as `heim update` does for skills.
-- [ ] Call it enforced only where an agent offers real control, and say where it does not. Agents load some
-      files before any hook runs, so it may stay partial.
+- [x] Hold the agent's actions while something it loads is not as you approved it: `heim approve --block`.
+- [x] Say where it is enforced and where it is not ([REFERENCE.md](REFERENCE.md#stop-the-agent-approve---block)).
+- [x] See what an update of a plugin changed before the agent can act on it: `heim changes --diff`.
+- [ ] Try the block in each agent itself. Today it follows their documentation.
+- [ ] OpenCode, which takes plugins instead of hooks.
 
 ## More agents and teams
 
-- [ ] The warning at session start for agents other than Claude Code.
+- [x] The warning at session start for Codex, Gemini CLI and Qwen Code.
 - [ ] Cursor and Copilot, which have no global file: `heim install --project` for the policy of one repository.
 - [ ] `scan --ask` with OpenCode, Gemini CLI and Qwen Code, once each is known to run without tools.
 - [ ] A ready GitHub Action for `heim audit`.
 - [ ] More publishers in the [catalog](../catalog/README.md). Today there is NVIDIA.
-- [ ] The global path of xAI's own CLI. `grok` is the community's.
+- [x] The global path and skills of xAI's own CLI, Grok Build.
 
 ## 1.0: something others can build on
 

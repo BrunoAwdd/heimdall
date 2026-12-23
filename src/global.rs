@@ -93,21 +93,27 @@ fn folders_of(agent: &str) -> Folders {
             ("extensions", "extensions", ThirdParty),
         ],
         "amp" => &[(SETTINGS, "settings.json", Yours)],
+        "grok" => &[
+            (SETTINGS, "config.toml", Yours),
+            ("hooks", "hooks", Yours),
+            ("rules", "rules", Yours),
+        ],
         _ => &[],
     }
 }
 
 /// Agents that also load skills from `~/.agents/skills`.
-const SHARED_SKILLS: [&str; 4] = ["codex", "opencode", "gemini", "qwen"];
+const SHARED_SKILLS: [&str; 5] = ["codex", "opencode", "gemini", "qwen", "grok"];
 
 /// Folders of a project that agents load from, besides its instruction files.
-const PROJECT_FOLDERS: [&str; 9] = [
+const PROJECT_FOLDERS: [&str; 10] = [
     ".agents",
     ".claude",
     ".codex",
     ".cursor",
     ".gemini",
     ".github",
+    ".grok",
     ".opencode",
     ".qwen",
     ".windsurf",

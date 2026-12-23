@@ -334,17 +334,38 @@ pub fn observe(paths: &Paths) -> Seen {
 }
 
 impl Seen {
-    /// Whether the settings file was seen with exactly this text, or not at all.
-    pub fn holds(&self, settings: &Path, text: Option<&str>) -> bool {
-        let seen = self.files.get(&name_of(settings)).and_then(|f| f.get("."));
-        seen.copied() == text.map(|t| hash_settings(settings, t.as_bytes()))
+    /// Place and name of a file of hooks, and the digest of `text` in it. In a
+    /// folder of them (`hooks/heim.json`) it is a file like any other.
+    fn entry(settings: &Path, text: &str) -> (String, String, Hash) {
+        match (settings.parent(), settings.file_name()) {
+            (Some(folder), Some(file)) if folder.ends_with("hooks") => {
+                let hash = Sha256::digest(text.as_bytes()).into();
+                (name_of(folder), name_of(Path::new(file)), hash)
+            }
+            _ => {
+                let hash = hash_settings(settings, text.as_bytes());
+                (name_of(settings), ".".to_owned(), hash)
+            }
+        }
     }
 
-    /// Replaces what was seen of a settings file by this text.
-    pub fn put_settings(&mut self, settings: &Path, text: &str) {
-        let hash = hash_settings(settings, text.as_bytes());
-        self.files
-            .insert(name_of(settings), BTreeMap::from([(".".to_owned(), hash)]));
+    /// Whether the settings file was seen with exactly this text, or not at all.
+    pub fn holds(&self, settings: &Path, text: Option<&str>) -> bool {
+        let (place, name, hash) = Seen::entry(settings, text.unwrap_or_default());
+        let seen = self.files.get(&place).and_then(|f| f.get(&name));
+        seen.copied() == text.map(|_| hash)
+    }
+
+    /// Replaces what was seen of a settings file by this text, or by no file.
+    pub fn put(&mut self, settings: &Path, text: Option<&str>) {
+        let (place, name, hash) = Seen::entry(settings, text.unwrap_or_default());
+        if text.is_some() {
+            self.files.entry(place).or_default().insert(name, hash);
+        } else if name == "." {
+            self.files.remove(&place);
+        } else if let Some(folder) = self.files.get_mut(&place) {
+            folder.remove(&name);
+        }
     }
 }
 
@@ -353,6 +374,18 @@ pub enum Kinds {
     New,
     Changed,
     Removed,
+}
+
+impl Change {
+    /// The approved text and the one of now, when both can be read: agents keep
+    /// the old version of a plugin for a while. heim itself keeps no copies.
+    pub fn texts(&self) -> Option<(String, String)> {
+        let (path, hash) = self.before.as_ref()?;
+        let read = |path: &Path| std::fs::read(path).ok();
+        let old = read(path).filter(|b| Sha256::digest(b)[..] == hash[..])?;
+        let new = read(&self.found.as_ref()?.path)?;
+        Some((String::from_utf8(old).ok()?, String::from_utf8(new).ok()?))
+    }
 }
 
 impl Kinds {
@@ -375,6 +408,8 @@ pub struct Change {
     pub shown: String,
     /// The approved version of the plugin, when this is another one.
     pub was: Option<String>,
+    /// Where that version of the file was, and its digest.
+    pub before: Option<(PathBuf, Hash)>,
     pub found: Option<Found>,
 }
 
@@ -398,17 +433,20 @@ pub fn changes(approved: &Files, seen: &Seen) -> Vec<Change> {
     let none = BTreeMap::new();
     for (place, now) in &seen.files {
         let before = approved.get(place).unwrap_or(&none);
-        let mut versions: BTreeMap<String, Vec<(String, &Hash)>> = BTreeMap::new();
+        let mut versions: BTreeMap<String, Vec<(String, &Hash, &str)>> = BTreeMap::new();
         for (name, hash) in before {
             if let Some((file, version)) = without_version(place, name) {
-                versions.entry(file).or_default().push((version, hash));
+                versions
+                    .entry(file)
+                    .or_default()
+                    .push((version, hash, name));
             }
         }
         let info = seen.places.iter().find(|p| name_of(&p.path) == *place);
         let of = info.map_or_else(String::new, |p| {
             format!("{} {}", p.agents.join(", "), p.what)
         });
-        let mut add = |change, name: &str, was| {
+        let mut add = |change, name: &str, was: Option<&(String, &Hash, &str)>| {
             let found = seen.found.get(&(place.clone(), name.to_owned())).cloned();
             let root = Path::new(place);
             out.push(Change {
@@ -420,7 +458,8 @@ pub fn changes(approved: &Files, seen: &Seen) -> Vec<Change> {
                     None => root.join(name),
                 },
                 shown: shown_up_to(if name == "." { place } else { name }, 160),
-                was,
+                was: was.map(|(version, ..)| shown_up_to(version, 40)),
+                before: was.map(|(_, hash, name)| (root.join(name), **hash)),
                 found,
             });
         };
@@ -432,10 +471,9 @@ pub fn changes(approved: &Files, seen: &Seen) -> Vec<Change> {
                     let other = without_version(place, name).and_then(|(f, _)| versions.get(&f));
                     match other {
                         // The same file, in the folder of another version.
-                        Some(all) if all.iter().any(|(_, h)| *h == hash) => {}
+                        Some(all) if all.iter().any(|(_, h, _)| *h == hash) => {}
                         Some(all) => {
-                            let version = all.last().map(|(v, _)| shown_up_to(v, 40));
-                            add(Kinds::Changed, name, version);
+                            add(Kinds::Changed, name, all.last());
                         }
                         None => add(Kinds::New, name, None),
                     }
@@ -458,6 +496,7 @@ pub fn changes(approved: &Files, seen: &Seen) -> Vec<Change> {
             path: PathBuf::from(place),
             shown: shown_up_to(place, 160),
             was: None,
+            before: None,
             found: None,
         });
     }
