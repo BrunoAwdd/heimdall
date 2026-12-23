@@ -9,7 +9,7 @@ A tag builds everything and stops at a draft. A person looks at it and publishes
 
    ```sh
    git switch main && git pull
-   git tag v0.4.0 && git push origin v0.4.0
+   git tag v1.0.0 && git push origin v1.0.0
    ```
 
 3. The `release` workflow makes a draft release with one archive for each system, the npm packages (`.tgz`)
@@ -19,7 +19,7 @@ A tag builds everything and stops at a draft. A person looks at it and publishes
 Anyone can check that the workflow built a file:
 
 ```sh
-gh attestation verify heim-v0.4.0-x86_64-unknown-linux-musl.tar.gz --repo BrunoAwdd/heimdall
+gh attestation verify heim-v1.0.0-x86_64-unknown-linux-musl.tar.gz --repo BrunoAwdd/heimdall
 ```
 
 The programs are not signed for Apple or Microsoft. A browser download can be stopped by Gatekeeper or
@@ -36,7 +36,7 @@ only lets a workflow publish a package that exists, so the first version goes up
    ```sh
    npm login
    for f in atcapital-heim-[a-z]*.tgz; do npm publish "./$f" --access public; done
-   npm publish ./atcapital-heim-0.4.0.tgz --access public
+   npm publish ./atcapital-heim-1.0.0.tgz --access public
    ```
 
 3. On npmjs.com, in the settings of **each** package, add a trusted publisher: GitHub Actions, repository

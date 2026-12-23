@@ -12,10 +12,11 @@ Random and mutated input for everything that reads data somebody else may have w
 
 ```sh
 cargo install --locked cargo-fuzz        # needs the nightly toolchain
-mkdir -p fuzz/corpus/signature
-cp tests/fixtures/spec/cases/trusted/SKILL.md.sig fuzz/corpus/signature/
+bash fuzz/seeds.sh signature
 cargo +nightly fuzz run signature -- -max_total_time=60
 ```
+
+GitHub runs every target for 20 minutes each Monday (`.github/workflows/fuzz.yml`) and keeps the input of a failure.
 
 For `document` add `-max_len=4096`, or most of the time goes into a few long files. Not covered: Sigstore bundles, which
 another library reads, and the file with the private key, where each try would cost a full key derivation.

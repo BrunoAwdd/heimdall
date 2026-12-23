@@ -321,8 +321,12 @@ fn the_hooks_of_every_agent_are_in_the_list_and_uninstall_takes_them_out() {
     let text = "{\n  \"model\": \"a\"\n}\n";
     let mut files = Vec::new();
     for host in &heimdall::hook::HOSTS {
-        let rel = format!(".{}/{}", host.agent, host.file);
-        fs::create_dir_all(env.home.join(format!(".{}", host.agent))).unwrap();
+        let folder = match host.agent {
+            "opencode" => ".config/opencode".to_owned(),
+            agent => format!(".{agent}"),
+        };
+        let rel = format!("{folder}/{}", host.file);
+        fs::create_dir_all(env.home.join(folder)).unwrap();
         let old = (!host.only_hooks).then(|| put(&env, &rel, text));
         let new = heimdall::hook::set(
             host,
@@ -369,6 +373,10 @@ fn the_hooks_of_every_agent_are_in_the_list_and_uninstall_takes_them_out() {
     fs::write(grok, "{\"hooks\": {}}").unwrap();
     assert_eq!(code(&block(&env, b"{}")), 2);
     fs::write(grok, &files[4].2).unwrap();
+    fs::remove_file(&files[5].1).unwrap();
+    fs::write(&files[5].1, "export default {}").unwrap();
+    assert_eq!(code(&block(&env, b"{}")), 2);
+    fs::write(&files[5].1, &files[5].2).unwrap();
 
     assert_eq!(code(&heim(&env, &["uninstall"])), 0);
     for (host, path, _) in files {

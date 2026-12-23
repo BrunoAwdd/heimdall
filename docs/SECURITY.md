@@ -1,6 +1,6 @@
 # Security policy
 
-Heimdall is pre-1.0 and has not been independently audited. Do not rely on it as
+Heimdall has not been independently audited. Do not rely on it as
 the only control protecting an agent.
 
 ## Reporting

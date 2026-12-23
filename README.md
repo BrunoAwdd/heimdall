@@ -115,7 +115,7 @@ heim approve --block      # and stop the agent until you have looked
 Plugins update by themselves, and a hijacked one does too. `heim approve` signs a list of digests of your
 instructions, skills, plugins, hooks and MCP servers. After that Claude Code, Codex, Gemini CLI and Qwen Code tell you
 when a session starts that something is not as you left it, even when the new text looks harmless. With `--block`
-they, and Grok Build, also run no command and edit no file until you approve again
+they, Grok Build and OpenCode also run no command and edit no file until you approve again
 ([what that stops, and what not](docs/REFERENCE.md#stop-the-agent-approve---block)).
 
 **Fail the build when instructions change without you**
@@ -131,11 +131,12 @@ CI needs no secret. See [docs/CI.md](docs/CI.md).
 You are trusting a security tool, so this matters more than the list above.
 
 - **It is not a sandbox.** `heim` teaches the agent to check first; the agent has to cooperate. It cannot
-  stop one that reads a file anyway. Blocking for real is on the [roadmap](docs/ROADMAP.md).
+  stop one that reads a file anyway. `heim approve --block` stops actions after a change
+  ([what it does not stop](docs/REFERENCE.md#stop-the-agent-approve---block)), and is not a sandbox either.
 - **`TRUSTED` means you accepted it**, not that it is harmless. Read before you sign.
 - **`quiet` does not mean safe.** The scan knows fixed patterns, and very little about code.
 - **Only two agents were measured.** The others are supported, but we have not tested whether they obey.
-- **Nobody independent has audited it.** It is young, before 1.0. Do not make it your only protection.
+- **Nobody independent has audited it.** It is young. Do not make it your only protection.
 
 The [threat model](docs/THREAT-MODEL.md) lists every attack we thought of, including the ones that still work.
 
