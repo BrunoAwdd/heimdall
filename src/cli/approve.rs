@@ -221,6 +221,48 @@ pub(super) fn diff(store: &TrustStore) -> Result<u8> {
     finish(since, false)
 }
 
+/// After heim itself wrote into the files of the agents: those are changes too,
+/// and an agent that heim blocks would stop at its next action. It is said and
+/// not approved, because something else may have changed as well.
+pub(super) fn print_next(store: &TrustStore, setup: bool) {
+    // After `uninstall` nobody may be left to be told.
+    let any = blockable(store)
+        .iter()
+        .any(|a| hook_state(store, a).is_some());
+    if !setup && !any {
+        return;
+    }
+    let trust = skills::trust_of(store).ok();
+    match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>)) {
+        Since::Nothing if setup => println!(
+            "\nNext, if you want it:\n  \
+             heim approve   look at what your agents load now; heim tells you when any of it changes\n  \
+             heim config    your settings, such as stopping an agent until you have looked at a change"
+        ),
+        Since::Nothing => {}
+        Since::Approved { changes, .. } => {
+            let n = changes.iter().filter(|c| c.counts()).count();
+            if n == 0 {
+                return;
+            }
+            println!(
+                "\nNow run `heim approve`: {n} file(s) that your agents load are not as you approved them. Those that heim itself has just written count too."
+            );
+            let blocked: Vec<&str> = blockable(store)
+                .into_iter()
+                .filter(|a| matches!(hook_state(store, a), Some("blocks" | "enforced")))
+                .collect();
+            if !blocked.is_empty() {
+                println!(
+                    "Until then heim stops every action of {}.",
+                    blocked.join(", ")
+                );
+            }
+        }
+        Since::Broken(e) => println!("\nCANNOT TELL WHAT CHANGED: {e}"),
+    }
+}
+
 pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<u8> {
     let trust = skills::trust_of(store).ok();
     let trust = trust.as_ref().map(|t| t as &TrustOf<'_>);
@@ -232,7 +274,11 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
         // Anything else would be shown as a failure of the hook.
         return Ok(0);
     }
-    finish(since, json)
+    let done = finish(since, json);
+    if !json && hook_trusted(store, "codex") == Some(false) {
+        println!("Codex skips the check of heim until you trust it: open Codex and type /hooks.");
+    }
+    done
 }
 
 fn finish(since: Since, json: bool) -> Result<u8> {
@@ -661,6 +707,18 @@ pub(super) fn hook_state(store: &TrustStore, agent: &str) -> Option<&'static str
     let text = policy::read_existing(&policy::resolve(&path)).ok()??;
     let mode = hook::mode(host, &text, &own_program(host).ok()?);
     (mode != hook::Mode::None).then_some(mode.as_str())
+}
+
+/// Whether Codex runs the hooks of heim; `None` for the other agents, which do
+/// not ask, and when it cannot be told.
+pub(super) fn hook_trusted(store: &TrustStore, agent: &str) -> Option<bool> {
+    let (_, path) = hosts(store)
+        .into_iter()
+        .find(|(h, _)| h.agent == agent && agent == "codex")?;
+    let text = policy::read_existing(&policy::resolve(&path)).ok()??;
+    let config = path.with_file_name("config.toml");
+    let config = policy::read_existing(&policy::resolve(&config)).ok()?;
+    hook::codex_trust(&path, &text, &config.unwrap_or_default())
 }
 
 /// Whether the settings in `folder` start heim before every action, and only

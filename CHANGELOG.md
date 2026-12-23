@@ -10,6 +10,8 @@ Not released yet. There was no 0.4 release: everything below is new since 0.3.
   settings of an administrator, `enforced`.
   It is optional and off by default. `--block=claude` is for one agent, and `--no-block` turns it off without approving
   what changed.
+- `heim setup` says at the end what comes next, and when you have to run `heim approve` again because it wrote new files.
+- `heim status` says when Codex skips the check because you have not trusted it in `/hooks` yet.
 - **`heim config`** shows your settings in the terminal and changes them: which agents to block, how long signatures last.
 - **`heim install --project`** writes the policy into one repository, for Cursor and GitHub Copilot.
 - **A GitHub Action** for `heim audit` ([docs/CI.md](docs/CI.md#github-actions)).

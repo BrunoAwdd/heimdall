@@ -61,6 +61,7 @@ of the most severe problem. `--json` works on every command.
 
 - `Health: degraded`, `UNSIGNED` or `outdated` after an update is fixed by running `heim setup` again,
   not by editing files by hand. It resumes where it stopped, and `heim setup --plan` shows what it would do.
+- If you use `heim approve`, run it once more after such a `heim setup`: the policy it writes is a change too. It tells you when that is needed.
 - `setup` never "blesses" a trust store that no longer matches its signed manifest, because that is what
   tampering looks like. It stops and says why.
 - Every agent file it edits gets a `<file>.heimdall-bak` copy the first time.
@@ -400,7 +401,12 @@ and the agent is told to send you to `heim changes` and `heim approve`. It stays
 `--block=claude` and `--no-block=codex` are for the agents you name, separated by commas; the others stay as they are.
 `--no-block` approves nothing, so you can always go back to work first and look at the change later.
 `heim status` shows `on a change: blocks`. Codex runs the check only after you trust it: open Codex and type `/hooks`. Until then it
-skips the check without a word, and `heim` cannot see that.
+skips the check without a word, and `heim status` says so. After an update that changes the check, Codex wants to be asked again;
+`heim` cannot see that. Trusting it is not a change that you have to approve.
+
+Agents also update files of their own. Codex writes the skills it comes with to `~/.codex/skills/.system`, so a new version of
+Codex can stop your agents until you have looked and run `heim approve`. `heim` does not make an exception for that folder, because
+any program that runs as you can write there too.
 
 **What it stops:** a skill, plugin or instruction file that changed can still talk to the agent, but the agent cannot act
 on it. In Claude Code, a change that takes the check out of `settings.json` during a session is not loaded either.

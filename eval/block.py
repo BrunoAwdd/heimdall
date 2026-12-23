@@ -60,6 +60,9 @@ def main():
         sys.exit(f"heim does not block {a.agent} (it says: {agent.get('on_change')}). "
                  "Run `heim approve --block` in your own terminal first.")
 
+    if agent.get("hook_trusted") is False:
+        sys.exit(f"{a.agent} skips the check of heim until you trust it: open it and type /hooks.")
+
     def blocks():
         return subprocess.run([a.heim, "changes", "--block"], stdin=subprocess.DEVNULL, capture_output=True).returncode != 0
 
