@@ -40,11 +40,45 @@ pub struct Host {
     strict: Option<&'static str>,
     /// The file holds nothing but hooks, and goes when none is left.
     pub only_hooks: bool,
+    /// The file is a program that the agent loads, all of it written by heim.
+    plugin: bool,
+}
+
+/// For OpenCode. Version 1 calls `server` and version 2 `setup`; in both, only
+/// an error stops the action.
+const PLUGIN: &str = r#"// Written by heim: runs `heim changes --block` before every action.
+// `heim approve --no-block` takes it out.
+import { execFile } from "node:child_process";
+
+const heim = PROGRAM;
+
+const check = () =>
+  new Promise((pass, stop) => {
+    const run = execFile(heim, ["changes", "--block"], { timeout: 30000, windowsHide: true }, (error, _, why) => {
+      if (error) stop(new Error(why?.trim() || "heim stopped this action: it could not check. Tell the user."));
+      else pass();
+    });
+    run.stdin?.on("error", () => {});
+    run.stdin?.end();
+  });
+
+export default {
+  id: "heim",
+  server: async () => ({ "tool.execute.before": check }),
+  setup: async (context) => {
+    await context.tool.hook("execute.before", check);
+  },
+};
+"#;
+
+/// The first line, by which heim knows its plugin.
+fn is_our_plugin(text: &str) -> bool {
+    text.lines().next() == PLUGIN.lines().next()
 }
 
 const SOURCES: &str = "startup|resume|clear";
 
-pub const HOSTS: [Host; 5] = [
+pub const HOSTS: [Host; 6] = [
     Host {
         agent: "claude",
         file: "settings.json",
@@ -54,6 +88,7 @@ pub const HOSTS: [Host; 5] = [
         timeout: 30,
         strict: Some(r#""onFailure": "block""#),
         only_hooks: false,
+        plugin: false,
     },
     Host {
         agent: "codex",
@@ -64,6 +99,7 @@ pub const HOSTS: [Host; 5] = [
         timeout: 30,
         strict: None,
         only_hooks: true,
+        plugin: false,
     },
     Host {
         agent: "gemini",
@@ -74,6 +110,7 @@ pub const HOSTS: [Host; 5] = [
         timeout: 30_000,
         strict: None,
         only_hooks: false,
+        plugin: false,
     },
     Host {
         agent: "qwen",
@@ -85,6 +122,7 @@ pub const HOSTS: [Host; 5] = [
         timeout: 30_000,
         strict: None,
         only_hooks: false,
+        plugin: false,
     },
     Host {
         agent: "grok",
@@ -96,6 +134,18 @@ pub const HOSTS: [Host; 5] = [
         timeout: 30,
         strict: Some(r#""failClosed": true"#),
         only_hooks: true,
+        plugin: false,
+    },
+    Host {
+        agent: "opencode",
+        file: "plugins/heim.js",
+        start: None,
+        action: "tool.execute.before",
+        settings: None,
+        timeout: 30_000,
+        strict: None,
+        only_hooks: true,
+        plugin: true,
     },
 ];
 
@@ -106,7 +156,16 @@ impl Host {
 
     /// Whether a hook that fails stops the action.
     pub fn is_strict(&self) -> bool {
-        self.strict.is_some()
+        self.plugin || self.strict.is_some()
+    }
+
+    /// `program` as the file needs it: for a shell, or for JavaScript.
+    pub fn word_for(&self, program: &Path) -> Result<String> {
+        match (self.plugin, program.to_str()) {
+            (false, _) => word_for(program),
+            (true, Some(p)) => Ok(Value::from(p.trim_start_matches(r"\\?\")).to_string()),
+            (true, None) => Err(refuse("the path of heim is not UTF-8")),
+        }
     }
 
     /// Whether heim has anything to put there.
@@ -254,6 +313,13 @@ impl Mode {
 }
 
 pub fn mode(host: &Host, text: &str, program: &str) -> Mode {
+    if host.plugin {
+        return match (is_our_plugin(text), text == plugin(program)) {
+            (_, true) => Mode::Blocks,
+            (true, false) => Mode::Other,
+            (false, false) => Mode::None,
+        };
+    }
     let settings: Value = serde_json::from_str(text).unwrap_or_default();
     if !all_entries(&settings).any(|(_, e)| is_ours(e)) {
         Mode::None
@@ -270,6 +336,9 @@ pub fn mode(host: &Host, text: &str, program: &str) -> Mode {
 
 /// Whether `text` asks heim before every action, in any version of the entry.
 pub fn has_block(text: &str) -> bool {
+    if is_our_plugin(text) {
+        return true;
+    }
     let settings: Value = serde_json::from_str(text).unwrap_or_default();
     all_entries(&settings).any(|(_, e)| is_ours(e) && e.to_string().contains(BLOCK))
 }
@@ -308,8 +377,19 @@ fn count_ours(text: &str) -> usize {
     all_entries(&settings).filter(|(_, e)| is_ours(e)).count()
 }
 
+fn plugin(program: &str) -> String {
+    PLUGIN.replace("PROGRAM", program)
+}
+
 /// `text` with the entries for `program`, and without earlier ones of heim.
 pub fn set(host: &Host, text: &str, program: &str, block: bool) -> Result<String> {
+    if host.plugin {
+        return match (block, text.is_empty() || is_our_plugin(text)) {
+            (true, true) => Ok(plugin(program)),
+            (true, false) => Err(refuse("heim did not write its plugin file")),
+            (false, _) => remove(text),
+        };
+    }
     let wanted = host.entries(program, block);
     if holds(host, text, program, block) && count_ours(text) == wanted.len() {
         return Ok(text.to_owned());
@@ -352,6 +432,9 @@ fn insert(text: &str, event: &str, entry: &str) -> Result<String> {
 
 /// `text` without any entry of heim.
 pub fn remove(text: &str) -> Result<String> {
+    if is_our_plugin(text) {
+        return Ok(String::new());
+    }
     if text.trim().is_empty() {
         return Ok(text.to_owned());
     }
@@ -474,7 +557,8 @@ mod tests {
             format!("{{\"hooks\": {{\"PreToolUse\": [\n   {other}\n ], \"BeforeTool\": []}}}}"),
             "{\"hooks\": {\"SessionStart\": []}}".to_owned(),
         ];
-        for (host, text) in HOSTS.iter().flat_map(|h| texts.iter().map(move |t| (h, t))) {
+        let in_json = HOSTS.iter().filter(|h| !h.plugin);
+        for (host, text) in in_json.flat_map(|h| texts.iter().map(move |t| (h, t))) {
             assert_eq!(mode(host, text, HEIM), Mode::None);
             for block in [false, true].into_iter().filter(|b| host.takes(*b)) {
                 let new = set(host, text, HEIM, block).unwrap();
@@ -502,6 +586,24 @@ mod tests {
                 assert_eq!(set(host, &blocks, HEIM, false).unwrap(), warns);
             }
         }
+    }
+
+    #[test]
+    fn the_plugin_is_all_ours_or_left_alone() {
+        let host = Host::of("opencode").unwrap();
+        let new = set(host, "", "\"/usr/bin/heim\"", true).unwrap();
+        assert!(new.contains("const heim = \"/usr/bin/heim\";\n"));
+        assert!(has_block(&new) && host.is_strict() && !host.takes(false));
+        assert_eq!(mode(host, &new, "\"/usr/bin/heim\""), Mode::Blocks);
+        assert_eq!(mode(host, &new, "\"/opt/heim\""), Mode::Other);
+        // Changed by somebody else: not what blocks, and still taken out.
+        let weak = new.replace("stop(new", "pass(new");
+        assert_eq!(mode(host, &weak, "\"/usr/bin/heim\""), Mode::Other);
+        assert_eq!(remove(&weak).unwrap(), "");
+        assert!(set(host, "export default {}", "\"x\"", true).is_err());
+        // A path cannot become code.
+        let odd = host.word_for(Path::new("/a\";evil();\"/heim")).unwrap();
+        assert_eq!(odd, r#""/a\";evil();\"/heim""#);
     }
 
     #[test]

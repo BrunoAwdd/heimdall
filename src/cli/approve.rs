@@ -329,9 +329,9 @@ fn hosts(store: &TrustStore) -> Vec<(&'static Host, PathBuf)> {
         .collect()
 }
 
-fn own_program() -> Result<String> {
+fn own_program(host: &Host) -> Result<String> {
     let program = std::env::current_exe().map_err(|e| Error::io(Path::new("heim"), e))?;
-    hook::word_for(&program)
+    host.word_for(&program)
 }
 
 /// What is to be written into the settings of one agent.
@@ -355,15 +355,16 @@ enum Does {
 /// the user did not say: then each agent stays as it is. Also says which agents
 /// have to stay without.
 fn plan_hooks(store: &TrustStore, block: Option<bool>) -> Result<(Vec<Edit>, Vec<String>)> {
-    let program = own_program()?;
     let (mut edits, mut without) = (Vec::new(), Vec::new());
     for (host, path) in hosts(store) {
+        let program = own_program(host)?;
         let old = policy::read_existing(&policy::resolve(&path))?;
         let text = old.clone().unwrap_or_default();
         let block = block.unwrap_or_else(|| hook::has_block(&text));
         let new = match host.takes(block) {
             true => hook::set(host, &text, &program, block),
-            false => hook::remove(&text),
+            false if text.is_empty() || hook::has_block(&text) => hook::remove(&text),
+            false => Ok(text.clone()),
         };
         match new {
             Ok(new) if new == text => {}
@@ -387,7 +388,7 @@ fn plan_hooks(store: &TrustStore, block: Option<bool>) -> Result<(Vec<Edit>, Vec
 
 /// A file that heim made, without what heim put into it.
 fn is_left_over(host: &Host, text: &str) -> bool {
-    host.only_hooks && text.split_whitespace().collect::<String>() == "{}"
+    host.only_hooks && matches!(&text.split_whitespace().collect::<String>()[..], "" | "{}")
 }
 
 fn agents(edits: &[Edit], does: Does) -> Vec<&'static str> {
@@ -572,7 +573,7 @@ pub(super) fn hook_state(store: &TrustStore, agent: &str) -> Option<&'static str
     }
     let (_, path) = hosts(store).into_iter().find(|(h, _)| h.agent == agent)?;
     let text = policy::read_existing(&policy::resolve(&path)).ok()??;
-    let mode = hook::mode(host, &text, &own_program().ok()?);
+    let mode = hook::mode(host, &text, &own_program(host).ok()?);
     (mode != hook::Mode::None).then_some(mode.as_str())
 }
 

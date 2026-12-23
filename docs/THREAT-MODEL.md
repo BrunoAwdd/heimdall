@@ -43,7 +43,7 @@
 | Malicious code inside a plugin or skill from the start | **Mostly not detected**: the scan knows a few unmistakable commands, and `heim approve` records what is there, good or bad. In a skill you or a publisher signed, code that changes later is `TAMPERED` |
 | List of approved files edited, forged or deleted | Edited or forged: it does not match your key, exit 1 and a warning when a session starts. Deleted: the hook says so. An older list put back together with the older files: **not detected** |
 | Same-user process taking the session hook out of `settings.json` | **Not announced** in the session; `heim changes`, when you run it, shows the settings as `CHANGED`. With `approve --block`, Claude Code does not load such a change in a running session. In the managed settings of an administrator the user cannot take it out |
-| Check before an action fails, crashes or takes too long | Claude Code and Grok Build stop the action. In Codex, Gemini CLI and Qwen Code it **passes** |
+| Check before an action fails, crashes or takes too long | Claude Code, Grok Build and OpenCode stop the action. In Codex, Gemini CLI and Qwen Code it **passes** |
 | File added to a skill you signed yourself | `UNSIGNED` when verified; `heim list` reports the folder as `TAMPERED`. `heim verify SKILL.md` stays `TRUSTED` |
 | Agent running `heim add` by itself | Needs a terminal and the passphrase, like `sign`. `--plan` is allowed and changes nothing |
 | `heim.lock` edited | Cannot raise trust. `update` and `remove` touch only folders that are unmodified copies of a signed version heim installed |

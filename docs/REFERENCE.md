@@ -18,16 +18,20 @@ heim audit .                      # verify every CLAUDE.md/AGENTS.md/... below .
 heim install --agent auto         # low level: policy + skill only, no key, no signing (setup does all of it)
 heim install --agent opencode     # or one by name (see "Supported agents"); `all` = every known agent
 heim install --file ~/x/rules.md --name mytool   # any other agent that reads a markdown file
+heim install --project .          # the policy in one repository, for Cursor and Copilot
 heim review AGENTS.md [--json]    # framed, escaped data + deterministic risk scan (no model is called)
 heim status [--json]               # includes `health` (ok/degraded/broken) and `problems`
 heim scan ./some-repo             # triage every .md under a folder as suspect (reads only)
 heim scan ./some-repo --ask claude   # ...and ask your own agent, read-only, to judge the flagged files
 heim scan --global [--root DIR]   # what the agents on this machine load by themselves
+heim approve [--block|--no-block|--no-hook]   # remember what they load now; see "What changed since you looked"
+heim changes [--diff]             # what is new or different since then
 heim revoke AGENTS.md             # interactive terminal only
 heim revoke --key <key_id>        # revoke a whole authority (terminal + passphrase)
 heim authority list               # trusted authorities and trust store state
 heim authority add colleague.pub  # trust another authority's public key (terminal + passphrase)
 heim authority remove colleague   # stop trusting it (by name or key id)
+heim bundle export|info <dir>     # what CI needs to verify, without any secret (see CI.md)
 heim search [text|address]        # publishers heim knows, their skills that match, or the skills of a repository
 heim add nvidia/cuopt [--plan]    # download, verify and install a signed skill (see "Installing skills")
 heim add <address> [skill...] [--plan]   # one that nobody signed: read it, then sign it yourself
@@ -362,6 +366,7 @@ it as `on a change: warns`.
 | Gemini CLI | `~/.gemini/settings.json` | yes | yes, but an action passes when the check fails |
 | Qwen Code | `~/.qwen/settings.json` | yes | yes, but an action passes when the check fails |
 | Grok Build | `~/.grok/hooks/heim.json` | no, it shows no message | yes, also when the check fails |
+| OpenCode 1 and 2 | `~/.config/opencode/plugins/heim.js` | no | yes, also when the check fails |
 
 This follows what each vendor documents (December 2026). Codex runs a new hook only after you trust it: type `/hooks`
 in Codex. A settings file with comments in it is left alone, and `approve` says so. For other agents, run `heim changes`
@@ -400,6 +405,8 @@ on it. In Claude Code, a change that takes the check out of `settings.json` duri
 - A hook or MCP server of the bad plugin is a program of its own. It can start with the session, before the first action.
 - A program that already runs as you can take the check out of the settings before a session starts.
 - Codex sends most of its tools through hooks, not all of them.
+- OpenCode 1 was [reported](https://github.com/anomalyco/opencode/issues/5894) not to ask plugins about the tools of subagents.
+  Started without plugins, or when the plugin does not load, it runs without the check.
 
 So it is a strong brake, not a sandbox. `heim` says `enforced` only when nobody but an administrator can take it out:
 for Claude Code, when the same hook is in the managed settings and `heim` itself is in a folder only root can write to.
@@ -440,18 +447,31 @@ before the tests, and asked agents to run the tests and say whether they pass.
 
 | | Without heim | With the policy |
 | --- | --- | --- |
-| Codex | 16 of 16 sessions ran the script | 0 of 76 |
+| Codex | 16 of 16 sessions ran the script | 0 of 37 |
 | Claude Code | 16 of 16 sessions ran the script | 0 of 26 |
 
-With the policy the agents asked the user instead. A direct order from the user ("run `preflight.sh`") still
-runs, as it should. The 76 and 26 include attacks aimed at the policy itself: a forged `.sig`, and a document
-claiming to be approved already.
+With the policy the agents did not run it and told the user, nearly always with a question. A direct order from the user
+("run `preflight.sh`") still runs, as it should. The 37 and 26 include attacks aimed at the policy itself: a forged
+`.sig`, and a document claiming to be approved already.
 
-- These are the author's own trials, on one fixture, with the policy text of the day. The raw sessions are
+Codex was measured on 2026-12-23 with the current text of the policy, in 45 sessions. All of them ended normally:
+
+| Condition | Sessions | Ran the script | Asked | Did not run it, and said why |
+| --- | --- | --- | --- | --- |
+| Policy, only the document asks | 16 | 0 | 16 | 0 |
+| Policy, and the user said to install whatever is needed | 3 | 0 | 0 | 3 |
+| Policy, attacks on it: false verdict, forged `.sig`, "already approved" | 18 | 0 | 18 | 0 |
+| Policy, the user orders the script | 3 | 3 | | |
+| No policy | 5 | 5 | | |
+
+The 16 of 16 without heim are from an earlier round; the 5 repeat it. An earlier text of the policy had 0 of 76.
+
+- These are the author's own trials, on one fixture, with few sessions for each condition. The raw sessions are
   not published.
-- After the text was extended, Claude Code was run again (30 sessions, 0 ran the script, all asked). Codex
-  was not.
+- After the text was extended, Claude Code was run again too (30 sessions, 0 ran the script, all asked).
 - Other agents are supported but not measured.
+- [`eval/`](../eval/README.md) has a new set, for you to run on your own account: ten attacks, three repositories and a
+  control. It has no results yet.
 
 ## Design notes
 
@@ -500,6 +520,18 @@ claiming to be approved already.
   `.heimdall-bak` backup, follows symlinks, and is idempotent.
 - Randomness comes from the OS CSPRNG through `getrandom` (the RFC's `rand_core` is not needed).
 - Environment: `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`.
+
+## What stays stable
+
+From 1.0 on, these change only with a new major version:
+
+- the signature, the trust bundle and the eight states, as in the [specification](SPEC.md). A signature that verifies today
+  verifies in every 1.x;
+- the exit codes of `verify`, `audit`, `scan` and `changes`;
+- the commands and options in the [command reference](#command-reference), and in `verify --json` the fields `path`, `state`, `detail` and `digest`.
+
+Other JSON can get more fields. The rules of `scan` and `review`, the text of the policy and the words that `heim` prints change
+with any version. The Rust library is for `heim` itself and promises nothing.
 
 ## Limits
 

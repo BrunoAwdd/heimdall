@@ -335,10 +335,12 @@ pub fn observe(paths: &Paths) -> Seen {
 
 impl Seen {
     /// Place and name of a file of hooks, and the digest of `text` in it. In a
-    /// folder of them (`hooks/heim.json`) it is a file like any other.
+    /// folder of them (`hooks/heim.json`, `plugins/heim.js`) it is a file like any other.
     fn entry(settings: &Path, text: &str) -> (String, String, Hash) {
         match (settings.parent(), settings.file_name()) {
-            (Some(folder), Some(file)) if folder.ends_with("hooks") => {
+            (Some(folder), Some(file))
+                if folder.ends_with("hooks") || folder.ends_with("plugins") =>
+            {
                 let hash = Sha256::digest(text.as_bytes()).into();
                 (name_of(folder), name_of(Path::new(file)), hash)
             }

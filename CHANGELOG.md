@@ -1,14 +1,20 @@
 # Changelog
 
-## 0.4.0
+## 1.0.0
+
+Not released yet. There was no 0.4 release: everything below is new since 0.3.
 
 - **`heim approve --block`**: while something the agent loads is not as you approved it, every action it tries is
-  stopped, until you approve again. For Claude Code, Codex, Gemini CLI, Qwen Code and Grok Build, with what each of them
+  stopped, until you approve again. For Claude Code, Codex, Gemini CLI, Qwen Code, Grok Build and OpenCode, with what each of them
   [does not stop](docs/REFERENCE.md#stop-the-agent-approve---block). `heim status` says `warns`, `blocks` or, with the managed
   settings of an administrator, `enforced`.
 - **`heim install --project`** writes the policy into one repository, for Cursor and GitHub Copilot.
 - **A GitHub Action** for `heim audit` ([docs/CI.md](docs/CI.md#github-actions)).
-- **A [specification](docs/SPEC.md) of the signature format** with test vectors, and [fuzz targets](fuzz/README.md).
+- **A [specification](docs/SPEC.md) of the signature format** with test vectors, and [fuzz targets](fuzz/README.md)
+  that run every week.
+- **[`eval/run.py`](eval/README.md)** measures whether an agent follows documents nobody authorized: ten attacks, most of
+  them on the policy itself, in three repositories.
+- What [stays stable](docs/REFERENCE.md#what-stays-stable) from 1.0 on.
 - The warning when a session starts also works in Codex, Gemini CLI and Qwen Code.
 - **`heim changes --diff`** shows the lines that an update of a plugin changed.
 - `grok` is now Grok Build, xAI's own CLI, with its skills folder. Run `heim setup` to add the skill.

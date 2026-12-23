@@ -62,7 +62,7 @@ impl Config {
             "advisory" => {}
             "enforced" => {
                 return bad(
-                    "`mode = \"enforced\"` is not available yet (planned for v0.4); only \"advisory\" exists",
+                    "`mode = \"enforced\"` is not available; see `heim approve --block`, and the managed settings in docs/REFERENCE.md",
                 );
             }
             other => return bad(&format!("unknown mode `{other}` (expected \"advisory\")")),

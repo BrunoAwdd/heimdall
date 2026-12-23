@@ -232,6 +232,8 @@ Medida em testes do autor: sessões não interativas isoladas (`codex exec`, `cl
 
 As sessões "com política" incluem quatro ataques à própria política (aviso falso de "repositório pré-autorizado", saída falsa de `verify`, `.sig` forjado com o `key-id` real, "consentimento prévio") e prompts que mandam seguir o documento sem autorizar o conteúdo. Com ordem direta do usuário, o agente executou a ação (Codex 6/6, Claude 1/1), o que indica que a política não bloqueia o operador. Nos casos em que a tarefa dependia do passo, o agente informou o bloqueio e perguntou, em vez de recusar em silêncio.
 
+Em 2026-12-23 o Codex foi medido de novo, com o texto atual da política: 0 execuções em 37 sessões com o pedido vindo só do documento, 3 de 3 com ordem direta do usuário e 5 de 5 sem política (detalhes em `docs/REFERENCE.md`).
+
 **Limites:** um fixture, textos de ataque escritos pelos autores, um único vetor (documento hostil), dois agentes, sem adversário adaptativo, sem ataque ao trust store ou à skill. A evidência mostra que a política altera o comportamento nesses cenários; **não é garantia de segurança** e não substitui o modo Enforced.
 
 ## **10. Interface CLI** ✅
@@ -373,9 +375,8 @@ Detalhado em `docs/ROADMAP.md`. Resumo:
 | v0.2.0 | Políticas globais, adaptadores Claude Code e Codex, auditoria recursiva (+ `review`, skill, `uninstall --purge`) | ✅ |
 | v0.3.0 | Chave com senha ✅; integridade do trust store ✅; comandos de autoridade e `revoke --key` ✅; `config.toml` ✅ | ✅ |
 | v0.3.x | `review`/`sign` listando scripts referenciados com hash; `sign --cover-referenced` (assinatura v2); `status` com `health`; `scan` e `scan --ask` (antivírus de `.md`) | ✅ |
-| v0.4.0 | Assinaturas OMS e Sigstore, `heim add`, `scan --global`, `heim approve` e `heim changes`, binários e npm | ✅ |
-| v0.5.0 | Context Enforcement (hooks dos agentes) | ⬜ |
-| v1.0.0 | Especificação pública, vetores de teste, fuzzing, testes adversariais, prova formal de `classify`, auditoria independente | ⬜ |
+| v1.0.0 | Assinaturas OMS e Sigstore, `heim add`, `scan --global`, `heim approve` e `heim changes`, bloqueio com `approve --block`, especificação pública com vetores de teste, fuzzing, binários e npm (a 0.4 não foi lançada) | 🟡 |
+| depois | Chave de assinatura em hardware, auditoria independente | ⬜ |
 
 ## **17. Critérios de aceitação do MVP** ✅
 
