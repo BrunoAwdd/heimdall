@@ -38,11 +38,12 @@
 | Hostile repository attacking the download (paths, links, hooks, filters, size) | No checkout is made; unsafe paths, links and submodules are refused, and size and file count are limited. A flaw in `git` itself remains |
 | Malicious skill that nobody signed, installed with `heim add <address>` | **Up to you.** The scan and the list of files that can run are hints; the scan misses plain social engineering. Your signature then makes it `TRUSTED` |
 | Older version of a skill you signed yourself, put back with its signature | `REVOKED`: `update` and `remove` revoke the signatures they replace. Restoring the trust store as well, from before that, is only noticed with the anchor |
-| Hook or MCP server added to an agent's settings | Detected after `heim approve`: `heim changes`, and Claude Code when a session starts, by which time the hook may already have run. Without a list, only shown by `heim scan --global` |
-| Plugin or skill replaced by a malicious version, by its author or by whoever took it over | Detected after `heim approve`, whatever the new text says. **Not prevented**: the agent may already have read it |
+| Hook or MCP server added to an agent's settings | Detected after `heim approve`: `heim changes`, and the agent when a session starts, by which time the hook may already have run. Without a list, only shown by `heim scan --global` |
+| Plugin or skill replaced by a malicious version, by its author or by whoever took it over | Detected after `heim approve`, whatever the new text says. The agent may already have read it. With `approve --block` it cannot act on it; the plugin's own hooks and servers still can |
 | Malicious code inside a plugin or skill from the start | **Mostly not detected**: the scan knows a few unmistakable commands, and `heim approve` records what is there, good or bad. In a skill you or a publisher signed, code that changes later is `TAMPERED` |
 | List of approved files edited, forged or deleted | Edited or forged: it does not match your key, exit 1 and a warning when a session starts. Deleted: the hook says so. An older list put back together with the older files: **not detected** |
-| Same-user process taking the session hook out of `settings.json` | **Not announced** in the session; `heim changes`, when you run it, shows the settings as `CHANGED` |
+| Same-user process taking the session hook out of `settings.json` | **Not announced** in the session; `heim changes`, when you run it, shows the settings as `CHANGED`. With `approve --block`, Claude Code does not load such a change in a running session. In the managed settings of an administrator the user cannot take it out |
+| Check before an action fails, crashes or takes too long | Claude Code and Grok Build stop the action. In Codex, Gemini CLI and Qwen Code it **passes** |
 | File added to a skill you signed yourself | `UNSIGNED` when verified; `heim list` reports the folder as `TAMPERED`. `heim verify SKILL.md` stays `TRUSTED` |
 | Agent running `heim add` by itself | Needs a terminal and the passphrase, like `sign`. `--plan` is allowed and changes nothing |
 | `heim.lock` edited | Cannot raise trust. `update` and `remove` touch only folders that are unmodified copies of a signed version heim installed |
@@ -52,7 +53,7 @@
 | `config.toml` edited | Cannot raise trust: `verify` does not read it, nothing in it grants trust, and unknown keys are errors |
 | Hostile file names or `status` text reaching an agent | File names are escaped and truncated in `review`, `scan --ask` prompts and store errors; `status` problems are fixed sentences |
 | `scan --ask` agent steered by a hostile document | `claude` runs with no tools (it can only write a wrong verdict); `codex` runs in a read-only sandbox (weaker). A wrong verdict is advice and never a trust state |
-| Model ignores the advisory policy | **Not mitigated** without Enforced mode |
+| Model ignores the advisory policy | **Not mitigated** by the policy. `approve --block` does not depend on the model, but only looks at what changed |
 | Prompt injection inside a signed document | Not addressed by design |
 | Time-of-check/time-of-use between verify and agent read | **Not mitigated** |
 | Clock manipulation (expiry) | Not mitigated; expiry trusts the local clock |

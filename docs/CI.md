@@ -73,10 +73,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install --locked --git https://github.com/BrunoAwdd/heimdall   # or a released binary
-      - run: heim audit . --bundle .heimdall --pin "${{ vars.HEIMDALL_PIN }}" --min-sequence "${{ vars.HEIMDALL_MIN_SEQUENCE }}"
+      - uses: BrunoAwdd/heimdall@<commit>   # the full id of a commit you looked at
+        with:
+          pin: ${{ vars.HEIMDALL_PIN }}
+          min-sequence: ${{ vars.HEIMDALL_MIN_SEQUENCE }}
 ```
+
+| Input | Default | |
+| --- | --- | --- |
+| `pin` | required | key id that must have signed the bundle |
+| `min-sequence` | none | refuse an older bundle |
+| `bundle` | `.heimdall` | folder of `heim bundle export` |
+| `path` | `.` | folder to check |
+| `format` | `native` | `native`, `oms`, `sigstore`, separated by commas |
+
+The step builds `heim` from that commit, which takes a few minutes, so it needs a runner with Rust; those of GitHub have
+it. It never takes the program from the repository it checks. An empty pin fails the step: GitHub may not pass
+variables to a pull request from a fork.
 
 If your repository carries signatures, add a `.gitattributes` so Git does not rewrite line
 endings (a signature covers bytes; a converted file is TAMPERED):

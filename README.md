@@ -108,12 +108,15 @@ heim scan some-repo --ask claude   # a second opinion from your own agent, start
 
 ```sh
 heim approve              # once you have looked: remembers what your agents load
-heim changes              # what is new or different since then
+heim changes              # what is new or different since then (--diff: the lines, for a plugin)
+heim approve --block      # and stop the agent until you have looked
 ```
 
 Plugins update by themselves, and a hijacked one does too. `heim approve` signs a list of digests of your
-instructions, skills, plugins, hooks and MCP servers. After that Claude Code tells you when a session starts
-that something is not as you left it, even when the new text looks harmless. It detects; it does not block.
+instructions, skills, plugins, hooks and MCP servers. After that Claude Code, Codex, Gemini CLI and Qwen Code tell you
+when a session starts that something is not as you left it, even when the new text looks harmless. With `--block`
+they, and Grok Build, also run no command and edit no file until you approve again
+([what that stops, and what not](docs/REFERENCE.md#stop-the-agent-approve---block)).
 
 **Fail the build when instructions change without you**
 
@@ -151,7 +154,8 @@ It also verifies [OpenSSF Model Signing and Sigstore](docs/FORMATS.md) signature
 [CI and teams](docs/CI.md) ·
 [Threat model](docs/THREAT-MODEL.md) ·
 [Signature formats](docs/FORMATS.md) ·
-[Specification](rfc.md) ·
+[Specification](docs/SPEC.md) ·
+[Design, in Portuguese](rfc.md) ·
 [Roadmap](docs/ROADMAP.md) ·
 [Changelog](CHANGELOG.md)
 

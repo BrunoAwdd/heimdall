@@ -1,0 +1,47 @@
+name: heim audit
+description: Fail when an instruction file for AI agents (CLAUDE.md, AGENTS.md, SKILL.md, ...) is not signed by a key you trust.
+branding:
+  icon: shield
+  color: blue
+inputs:
+  pin:
+    description: Key id that must have signed the bundle (sha256:...). Take it from a repository variable, never from a file in the repository.
+    required: true
+  bundle:
+    description: Folder made by `heim bundle export`.
+    default: .heimdall
+  min-sequence:
+    description: Refuse a bundle older than this. From a repository variable too.
+    default: ""
+  path:
+    description: Folder to check.
+    default: .
+  format:
+    description: Signatures to accept, separated by commas (native, oms, sigstore).
+    default: native
+runs:
+  using: composite
+  steps:
+    # The program comes from the commit of this action, not from the repository
+    # that is checked. The inputs are passed as variables, so that no text in
+    # them can become a command.
+    - shell: bash
+      env:
+        PIN: ${{ inputs.pin }}
+        BUNDLE: ${{ inputs.bundle }}
+        MIN_SEQUENCE: ${{ inputs.min-sequence }}
+        AUDIT_PATH: ${{ inputs.path }}
+        FORMAT: ${{ inputs.format }}
+      run: |
+        if [ -z "$PIN" ]; then
+          echo "::error::The input pin is empty. Set it from a repository variable; GitHub may not pass variables to a pull request from a fork."
+          exit 1
+        fi
+        features=()
+        if [ "$FORMAT" != native ]; then features=(--features sigstore); fi
+        cd "$GITHUB_ACTION_PATH"
+        cargo build --release --locked --bin heim --target-dir "$RUNNER_TEMP/heim" "${features[@]}"
+        cd "$GITHUB_WORKSPACE"
+        args=(--format "$FORMAT" --bundle "$BUNDLE" --pin "$PIN")
+        if [ -n "$MIN_SEQUENCE" ]; then args+=(--min-sequence "$MIN_SEQUENCE"); fi
+        "$RUNNER_TEMP/heim/release/heim" audit "${args[@]}" -- "$AUDIT_PATH"

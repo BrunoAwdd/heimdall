@@ -64,6 +64,7 @@ fn an_installed_but_unsigned_skill_is_degraded_until_it_is_signed() {
         env.home.join(".config/opencode/skills/heimdall/SKILL.md"),
         env.home.join(".gemini/skills/heimdall/SKILL.md"),
         env.home.join(".qwen/skills/heimdall/SKILL.md"),
+        env.home.join(".grok/skills/heimdall/SKILL.md"),
     ] {
         env.sign_default(&skill);
     }

@@ -33,6 +33,19 @@ pub fn system_anchor() -> io::Result<(PathBuf, Guard)> {
     Ok((PathBuf::from("/etc/heimdall/anchor"), guard))
 }
 
+/// Where an administrator puts the settings of Claude Code that users cannot
+/// change.
+pub fn claude_managed_dir() -> Option<PathBuf> {
+    let dir = if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode"
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode"
+    } else {
+        "/etc/claude-code"
+    };
+    Some(PathBuf::from(dir)).filter(|d| d.is_dir())
+}
+
 /// Whether only `guard.owner` can change what `path` holds: the file and every
 /// folder up to `guard.top` belong to it and are writable by nobody else.
 #[cfg(unix)]

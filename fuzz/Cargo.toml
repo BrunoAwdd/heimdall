@@ -1,0 +1,51 @@
+[package]
+name = "heimdall-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+heimdall = { path = "..", features = ["oms"] }
+serde_json = "1"
+
+# Not part of the build of heim.
+[workspace]
+
+[[bin]]
+name = "signature"
+path = "fuzz_targets/signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store"
+path = "fuzz_targets/store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "approved"
+path = "fuzz_targets/approved.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "document"
+path = "fuzz_targets/document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oms"
+path = "fuzz_targets/oms.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,169 @@
+{
+  "bundle": "bundle",
+  "cases": [
+    {
+      "document": "cases/trusted/SKILL.md",
+      "state": "TRUSTED",
+      "why": "every check passes"
+    },
+    {
+      "document": "cases/trusted-other-authority/SKILL.md",
+      "state": "TRUSTED",
+      "why": "signed by a key in authorities/"
+    },
+    {
+      "document": "cases/trusted-not-expired/SKILL.md",
+      "state": "TRUSTED",
+      "why": "expires in 2100"
+    },
+    {
+      "document": "cases/trusted-covers/SKILL.md",
+      "state": "TRUSTED",
+      "why": "version 2, the covered file matches"
+    },
+    {
+      "document": "cases/unsigned/SKILL.md",
+      "state": "UNSIGNED",
+      "why": "there is no .sig file"
+    },
+    {
+      "document": "cases/tampered-document/SKILL.md",
+      "state": "TAMPERED",
+      "why": "one more line in the document"
+    },
+    {
+      "document": "cases/tampered-header/SKILL.md",
+      "state": "TAMPERED",
+      "why": "issued-at is not what was signed"
+    },
+    {
+      "document": "cases/tampered-covered-file/SKILL.md",
+      "state": "TAMPERED",
+      "why": "the covered file changed"
+    },
+    {
+      "document": "cases/tampered-covered-file-missing/SKILL.md",
+      "state": "TAMPERED",
+      "why": "the covered file is gone"
+    },
+    {
+      "document": "cases/tampered-malleable/SKILL.md",
+      "state": "TAMPERED",
+      "why": "S of the signature is not reduced (RFC 8032, 5.1.7)"
+    },
+    {
+      "document": "cases/tampered-no-domain/SKILL.md",
+      "state": "TAMPERED",
+      "why": "signed without the domain prefix"
+    },
+    {
+      "document": "cases/unknown-signer/SKILL.md",
+      "state": "UNKNOWN_SIGNER",
+      "why": "a valid signature by a key that is not in the bundle"
+    },
+    {
+      "document": "cases/unknown-signer-first/SKILL.md",
+      "state": "UNKNOWN_SIGNER",
+      "why": "the document changed too, but the signer is judged first"
+    },
+    {
+      "document": "cases/revoked-key/SKILL.md",
+      "state": "REVOKED",
+      "why": "the signer is in revocations.json"
+    },
+    {
+      "document": "cases/revoked-document/SKILL.md",
+      "state": "REVOKED",
+      "why": "the digest of the document is in revocations.json"
+    },
+    {
+      "document": "cases/revoked-authorization/SKILL.md",
+      "state": "REVOKED",
+      "why": "the id of this signature is in revocations.json; the document is not"
+    },
+    {
+      "document": "cases/revoked-first/SKILL.md",
+      "state": "REVOKED",
+      "why": "expired too, but revocation is judged first"
+    },
+    {
+      "document": "cases/expired/SKILL.md",
+      "state": "EXPIRED",
+      "why": "expires-at is in the past"
+    },
+    {
+      "document": "cases/scope-name/SKILL.md",
+      "state": "SCOPE_MISMATCH",
+      "why": "signed for another file name"
+    },
+    {
+      "document": "cases/scope-path/SKILL.md",
+      "state": "SCOPE_MISMATCH",
+      "why": "signed for another place"
+    },
+    {
+      "document": "cases/error-crlf/SKILL.md",
+      "state": "ERROR",
+      "why": "CR in the file"
+    },
+    {
+      "document": "cases/error-no-final-newline/SKILL.md",
+      "state": "ERROR",
+      "why": "the last line does not end"
+    },
+    {
+      "document": "cases/error-extra-line/SKILL.md",
+      "state": "ERROR",
+      "why": "a line after the signature"
+    },
+    {
+      "document": "cases/error-version/SKILL.md",
+      "state": "ERROR",
+      "why": "a version that does not exist"
+    },
+    {
+      "document": "cases/error-version-without-covers/SKILL.md",
+      "state": "ERROR",
+      "why": "version 2 without a covers line"
+    },
+    {
+      "document": "cases/error-purpose/SKILL.md",
+      "state": "ERROR",
+      "why": "another purpose"
+    },
+    {
+      "document": "cases/error-order/SKILL.md",
+      "state": "ERROR",
+      "why": "two fields change places"
+    },
+    {
+      "document": "cases/error-integer/SKILL.md",
+      "state": "ERROR",
+      "why": "a number with a leading zero"
+    },
+    {
+      "document": "cases/error-relative-path/SKILL.md",
+      "state": "ERROR",
+      "why": "a path scope that is not absolute"
+    },
+    {
+      "document": "cases/error-base64/SKILL.md",
+      "state": "ERROR",
+      "why": "base64 without its padding"
+    },
+    {
+      "document": "cases/error-empty/SKILL.md",
+      "state": "ERROR",
+      "why": "an empty file"
+    }
+  ],
+  "now": 1800000000,
+  "pin": "sha256:34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+  "seeds": {
+    "own": "0101010101010101010101010101010101010101010101010101010101010101",
+    "revoked": "0404040404040404040404040404040404040404040404040404040404040404",
+    "stranger": "0303030303030303030303030303030303030303030303030303030303030303",
+    "team": "0202020202020202020202020202020202020202020202020202020202020202"
+  },
+  "sequence": 7
+}

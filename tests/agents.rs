@@ -67,7 +67,7 @@ fn each_builtin_agent_gets_its_policy_in_the_file_it_reads() {
 }
 
 #[test]
-fn skills_go_where_each_agent_loads_them_and_grok_has_none() {
+fn skills_go_where_each_agent_loads_them_and_amp_has_none() {
     let env = Env::new();
     assert_eq!(code(&run(&env, &["install", "--agent", "all"])), 0);
     for rel in [
@@ -76,11 +76,12 @@ fn skills_go_where_each_agent_loads_them_and_grok_has_none() {
         ".config/opencode/skills/heimdall/SKILL.md",
         ".gemini/skills/heimdall/SKILL.md",
         ".qwen/skills/heimdall/SKILL.md",
+        ".grok/skills/heimdall/SKILL.md",
     ] {
         assert!(env.home.join(rel).exists(), "{rel}");
     }
-    assert!(!env.home.join(".grok/skills").exists());
-    assert!(has_block(&env.home.join(".grok/AGENTS.md")));
+    assert!(!env.home.join(".config/amp/skills").exists());
+    assert!(has_block(&env.home.join(".config/amp/AGENTS.md")));
 }
 
 #[test]

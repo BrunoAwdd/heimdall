@@ -283,6 +283,19 @@ mod tests {
                 && !c.expired
                 && c.scope_permits;
             assert_eq!(classify(&c) == TrustState::Trusted, everything_ok, "{c:?}");
+            // And the first row of the table in docs/SPEC.md that applies.
+            let table = [
+                (!c.signer_known, TrustState::UnknownSigner),
+                (!c.signature_valid, TrustState::Tampered),
+                (!c.digest_matches, TrustState::Tampered),
+                (c.key_revoked, TrustState::Revoked),
+                (c.document_revoked, TrustState::Revoked),
+                (c.expired, TrustState::Expired),
+                (!c.scope_permits, TrustState::ScopeMismatch),
+                (true, TrustState::Trusted),
+            ];
+            let row = table.iter().find(|(applies, _)| *applies).unwrap();
+            assert_eq!(classify(&c), row.1, "{c:?}");
         }
         assert_eq!(classify(&all_pass()), TrustState::Trusted);
     }

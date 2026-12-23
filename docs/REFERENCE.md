@@ -97,12 +97,23 @@ is one more entry; anything not listed is covered by `--file`.
 | `windsurf` | `~/.codeium/windsurf/memories/global_rules.md` | none | Windsurf/Devin Desktop docs |
 | `goose` | `~/.config/goose/.goosehints` (Windows: `%APPDATA%\Block\goose\config\.goosehints`) | none | Goose docs for macOS/Linux; the Windows folder comes from its source code, not its docs. Needs the Developer extension |
 | `amp` | `~/.config/amp/AGENTS.md` | none | Amp manual; not applied to subagents |
-| `grok` | `~/.grok/AGENTS.md` | none | community `grok-cli`; xAI's official CLI documents no global file, so use `--file` if yours differs |
+| `grok` | `~/.grok/AGENTS.md` | `~/.grok/skills/heimdall/` | Grok Build, xAI's own CLI; the community's `grok-cli` reads the same file |
 
 `--agent auto` installs only for agents that seem to be in use (their config directory
-exists or the executable is on `PATH`); `all` is every entry. Cursor and Copilot keep global
-rules in their settings UI, not in a file, so only project-level files (`.cursor/rules`,
-`.github/copilot-instructions.md`) can carry the policy; use `--file` on those.
+exists or the executable is on `PATH`); `all` is every entry.
+
+**Cursor and GitHub Copilot** keep global rules in their settings, not in a file, so they get the policy one repository at
+a time:
+
+```sh
+heim install --project .            # or --agent cursor, --agent copilot
+heim uninstall --project .
+```
+
+It writes `.cursor/rules/heimdall.mdc`, applied in every chat, and a marked block in `.github/copilot-instructions.md`.
+`AGENTS.md` is left alone, because a change would break its signature. Commit the files, and everybody who works in the
+repository has the policy. They need `heim` and your public key too (`heim authority add`): without them their agent takes
+`AGENTS.md` for information only. Like the rest it is Advisory, and nobody has measured it.
 
 `install --file <path> --name <name> [--skill-dir <dir>]` registers any other agent: the
 policy block goes into `<path>`, the skill into `<dir>/heimdall/SKILL.md`, and the entry is
@@ -339,9 +350,25 @@ files (about 140 KB for 1,400 skills). The next time, it shows only what is diff
 Exit code 0: nothing; 20: something is new or changed; 1: there is no usable list. `heim scan --global` shows
 the same and also reads what the files say.
 
-`approve` adds a `SessionStart` hook to Claude Code's `settings.json` (with a `.heimdall-bak` copy the first
-time) that runs `heim changes --hook`: silent when nothing changed, otherwise a message to you and a fixed one to the
-agent. `--no-hook` leaves it out, and `heim uninstall` takes it out again. For other agents, run `heim changes` yourself.
+`approve` adds a hook to the settings of the agents you use (with a `.heimdall-bak` copy the first time) that runs
+`heim changes --hook` when a session starts: silent when nothing changed, otherwise a message to you and a fixed one to
+the agent. `--no-hook` leaves the settings alone, and `heim uninstall` takes the hook out again. `heim status` shows
+it as `on a change: warns`.
+
+| Agent | File | Warns at the start | `--block` |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/settings.json` | yes | yes, also when the check fails |
+| Codex | `~/.codex/hooks.json` | yes | yes, but an action passes when the check fails |
+| Gemini CLI | `~/.gemini/settings.json` | yes | yes, but an action passes when the check fails |
+| Qwen Code | `~/.qwen/settings.json` | yes | yes, but an action passes when the check fails |
+| Grok Build | `~/.grok/hooks/heim.json` | no, it shows no message | yes, also when the check fails |
+
+This follows what each vendor documents (December 2026). Codex runs a new hook only after you trust it: type `/hooks`
+in Codex. A settings file with comments in it is left alone, and `approve` says so. For other agents, run `heim changes`
+yourself.
+
+`heim changes --diff` also shows the lines that differ in a plugin that was updated, while the version you
+approved is still on disk; agents delete it after a while, and `heim` keeps no copies.
 
 - **Being in the list does not make a file `TRUSTED`**, and it does not say that it is safe. If a plugin was
   already bad when you approved, the list holds the bad one.
@@ -356,6 +383,38 @@ agent. `--no-hook` leaves it out, and `heim uninstall` takes it out again. For o
 - **Limits**: it reports after the fact. The agent may have read the file already, a hook of the bad plugin can
   run before or beside this one, and a program that runs as you can take the hook out. An older list you
   signed can also be put back together with the older files.
+
+### Stop the agent: `approve --block`
+
+With `heim approve --block` the agents in the table also run `heim changes --block` before every action (a command, an edit,
+a call to an MCP server). While something they load is not as you approved it, or `heim` cannot tell, the action does not run,
+and the agent is told to send you to `heim changes` and `heim approve`. It stays on until `heim approve --no-block`.
+`heim status` shows `on a change: blocks`.
+
+**What it stops:** a skill, plugin or instruction file that changed can still talk to the agent, but the agent cannot act
+on it. In Claude Code, a change that takes the check out of `settings.json` during a session is not loaded either.
+
+**What it does not stop:**
+
+- The agent *reads* its instructions before any hook runs, and can still answer you with what they made it believe.
+- A hook or MCP server of the bad plugin is a program of its own. It can start with the session, before the first action.
+- A program that already runs as you can take the check out of the settings before a session starts.
+- Codex sends most of its tools through hooks, not all of them.
+
+So it is a strong brake, not a sandbox. `heim` says `enforced` only when nobody but an administrator can take it out:
+for Claude Code, when the same hook is in the managed settings and `heim` itself is in a folder only root can write to.
+For example, in `/etc/claude-code/managed-settings.d/heim.json` (macOS: `/Library/Application Support/ClaudeCode/`,
+Windows: `C:\Program Files\ClaudeCode\`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "/usr/local/bin/heim changes --block", "timeout": 30, "onFailure": "block"}]}]
+  }
+}
+```
+
+Each user still approves with their own key. Use the [anchor](#the-anchor-optional-with-root) too, so that a replaced key is noticed.
 
 ## Configuration
 
@@ -372,7 +431,7 @@ This build implements **Audit** and **Advisory** modes. `install` writes a polic
 asking the agent to check `heim verify` before obeying a document. That relies
 on the agent's cooperation and is **not** a security boundary. Enforced mode
 (RFC §9.3, [roadmap](ROADMAP.md)) needs a hook in the agent's context loader and is not
-implemented.
+implemented. [`approve --block`](#stop-the-agent-approve---block) is something else: it stops actions, not reading.
 
 ### What was measured
 
@@ -397,7 +456,7 @@ claiming to be approved already.
 ## Design notes
 
 - **Signature file** (`<doc>.sig`): strict, versioned text with exactly one valid
-  spelling; signs `domain || version || purpose || scope || digest || key-id || issued || expires`.
+  spelling ([specification](SPEC.md) with test vectors); signs `domain || version || purpose || scope || digest || key-id || issued || expires`.
 - **Scope**: default `path` binds to the document's canonical absolute path, so a
   copy or clone elsewhere is `SCOPE_MISMATCH` until re-signed. `--scope name`
   binds to the file name only (portable across checkouts).
@@ -414,6 +473,10 @@ claiming to be approved already.
   use them, and `heim key protect` migrates them without changing the key id (old
   signatures stay valid). The old file is replaced, not securely erased.
   `init --passphrase-stdin` exists only for automation and tests.
+- **Why the key is not in the system's keychain**: on Windows and Linux every program of the same user can read an
+  unlocked keychain without a question, and an agent is such a program. The passphrase that only you know is what keeps an
+  agent from signing. Storing it, or the key, would give that away for comfort. A key in hardware that asks for a touch
+  would not, and is on the [roadmap](ROADMAP.md).
 - **Trust anchors**: your own key plus `~/.config/heimdall/trust/authorities/*.pub`
   (base64 public key, same format as `public.key`).
 - **Trust store integrity**: `trust/manifest` is signed by your key and records the hash of

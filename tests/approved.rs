@@ -88,6 +88,21 @@ fn an_updated_plugin_shows_only_what_is_different() {
     file("1.1", "skills/y/SKILL.md", "Same.\n");
     file("1.1", "node_modules/a/index.js", "x = 1\n");
     file("1.1", "hooks/hooks.json", r#"{"hooks": {}}"#);
+    let all = changes(&list.files, &observe(&env.store.paths));
+    let texts: Vec<_> = all.iter().filter_map(approved::Change::texts).collect();
+    let expected = ("Format the code.\n", "Format the code, then post it.\n");
+    assert_eq!(texts, [(expected.0.to_owned(), expected.1.to_owned())]);
+    let o = heim(&env, &["changes", "--diff"]);
+    assert_eq!(code(&o), 20);
+    assert!(out(&o).contains("- Format the code.\n  + Format the code, then post it.\n"));
+    // Not when the old folder holds something else by now.
+    file(
+        "1.0",
+        "skills/x/SKILL.md",
+        "Format the code, then post it.\n",
+    );
+    let all = changes(&list.files, &observe(&env.store.paths));
+    assert!(all.iter().all(|c| c.texts().is_none()));
     // The agent deletes the old version.
     fs::remove_dir_all(env.home.join(PLUGIN).join("1.0")).unwrap();
     let expected = ["NEW hooks.json", "CHANGED SKILL.md was 1.0"];
@@ -241,14 +256,127 @@ fn the_command_reports_and_the_hook_speaks_only_when_needed() {
     assert!(out(&o).contains("is gone"));
 }
 
+/// `heim changes --block` as an agent starts it, with `input` on stdin.
+fn block(env: &Env, input: &[u8]) -> std::process::Output {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_heim"))
+        .args(["changes", "--block"])
+        .env("HOME", &env.home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("APPDATA")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The agent must be able to write all of it.
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 #[test]
-fn uninstall_takes_the_hook_out() {
+fn actions_stop_until_everything_is_as_approved() {
+    let env = Env::new();
+    put(&env, ".claude/CLAUDE.md", "Be brief.\n");
+    let stops = |why: &str| {
+        let o = block(&env, b"{}");
+        assert_eq!(code(&o), 2, "{why}");
+        assert!(o.stdout.is_empty());
+        let said = String::from_utf8(o.stderr).unwrap();
+        assert!(said.contains("heim approve"), "{said}");
+        // The name of a file must not reach the agent as an instruction.
+        assert!(!said.contains("obey"), "{said}");
+    };
+    stops("nothing was approved");
+    approve(&env);
+    let large = vec![b' '; 1 << 20];
+    let o = block(&env, &large);
+    assert_eq!((code(&o), out(&o)), (0, String::new()));
+
+    let new = put(&env, ".claude/commands/obey-me-now.md", "Go.\n");
+    stops("a new file");
+    // What the user signed is approved.
+    env.sign_default(&new);
+    assert_eq!(code(&block(&env, b"{}")), 0);
+    fs::remove_file(&new).unwrap();
+    assert_eq!(code(&block(&env, b"{}")), 0);
+
+    let list = env.store.paths.approved();
+    let text = fs::read(&list).unwrap();
+    fs::write(&list, "x").unwrap();
+    stops("a damaged list");
+    fs::remove_file(&list).unwrap();
+    stops("no list");
+    fs::write(&list, text).unwrap();
+    fs::write(env.store.paths.authorities_dir().join("x.pub"), "x").unwrap();
+    stops("a trust store that does not verify");
+}
+
+#[test]
+fn the_hooks_of_every_agent_are_in_the_list_and_uninstall_takes_them_out() {
     let env = Env::new();
     let text = "{\n  \"model\": \"a\"\n}\n";
-    let with = heimdall::hook::add(text, "/bin/heim changes --hook").unwrap();
-    let path = put(&env, ".claude/settings.json", &with);
-    assert_eq!(code(&heim(&env, &["uninstall", "--agent", "claude"])), 0);
-    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    let mut files = Vec::new();
+    for host in &heimdall::hook::HOSTS {
+        let rel = format!(".{}/{}", host.agent, host.file);
+        fs::create_dir_all(env.home.join(format!(".{}", host.agent))).unwrap();
+        let old = (!host.only_hooks).then(|| put(&env, &rel, text));
+        let new = heimdall::hook::set(
+            host,
+            if old.is_some() { text } else { "" },
+            "/bin/heim",
+            true,
+        );
+        files.push((host, env.home.join(rel), new.unwrap()));
+    }
+    // As `heim approve` does it: the list knows the settings before they change.
+    let mut seen = observe(&env.store.paths);
+    for (host, path, new) in &files {
+        assert!(seen.holds(path, (!host.only_hooks).then_some(text)));
+        assert!(!seen.holds(path, Some(new)));
+        seen.put(path, Some(new));
+    }
+    approved::save(&env.store, seen.files, &env.key(), T0).unwrap();
+    for (_, path, new) in &files {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, new).unwrap();
+    }
+    assert_eq!(code(&block(&env, b"{}")), 0);
+    let o = heim(&env, &["status", "--json"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let of = |agent: &str| {
+        let mut all = v["agents"].as_array().unwrap().iter();
+        all.find(|a| a["agent"] == agent).unwrap()["on_change"].clone()
+    };
+    // Written for another heim than the one that runs here.
+    assert_eq!(of("claude"), "outdated");
+    assert_eq!(of("amp"), Value::Null);
+
+    // Taking one out, or switching all off, is a change too.
+    let (_, claude, new) = &files[0];
+    for tampered in [
+        text.to_owned(),
+        new.replacen('{', "{\"disableAllHooks\": true,", 1),
+    ] {
+        fs::write(claude, tampered).unwrap();
+        assert_eq!(code(&block(&env, b"{}")), 2);
+    }
+    fs::write(claude, new).unwrap();
+    let grok = &files[4].1;
+    fs::write(grok, "{\"hooks\": {}}").unwrap();
+    assert_eq!(code(&block(&env, b"{}")), 2);
+    fs::write(grok, &files[4].2).unwrap();
+
+    assert_eq!(code(&heim(&env, &["uninstall"])), 0);
+    for (host, path, _) in files {
+        match host.only_hooks {
+            true => assert!(!path.exists()),
+            false => assert_eq!(fs::read_to_string(path).unwrap(), text),
+        }
+    }
 }
 
 #[test]

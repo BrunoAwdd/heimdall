@@ -71,7 +71,7 @@ fn every_place_is_found_and_judged_by_where_it_is() {
     assert_eq!(place(&r, "one/memory").place.origin, Origin::Memory);
     assert_eq!(
         place(&r, ".agents/skills").place.agents,
-        ["codex", "opencode", "gemini", "qwen"]
+        ["codex", "opencode", "gemini", "qwen", "grok"]
     );
     // Unsigned instructions of the user, and only the bad file of the plugin.
     let mut seen = looks(&r);
