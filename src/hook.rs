@@ -15,6 +15,7 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::approved::SECONDS;
 use crate::error::{Error, Result};
 
 const WARN: &str = " changes --hook";
@@ -34,8 +35,8 @@ pub struct Host {
     action: &'static str,
     /// Before settings that changed on disk are used in a running session.
     settings: Option<Event>,
-    /// 30 seconds, in the unit of the agent.
-    timeout: u32,
+    /// One second, in the unit of the agent.
+    second: u32,
     /// What makes a hook that fails stop the action too.
     strict: Option<&'static str>,
     /// The file holds nothing but hooks, and goes when none is left.
@@ -54,7 +55,7 @@ const heim = PROGRAM;
 
 const check = () =>
   new Promise((pass, stop) => {
-    const run = execFile(heim, ["changes", "--block"], { timeout: 30000, windowsHide: true }, (error, _, why) => {
+    const run = execFile(heim, ["changes", "--block"], { timeout: MILLISECONDS, windowsHide: true }, (error, _, why) => {
       if (error) stop(new Error(why?.trim() || "heim stopped this action: it could not check. Tell the user."));
       else pass();
     });
@@ -76,6 +77,27 @@ fn is_our_plugin(text: &str) -> bool {
     text.lines().next() == PLUGIN.lines().next()
 }
 
+/// What heim is to do in an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Want {
+    /// Tell when a session starts, where the agent can.
+    pub warn: bool,
+    pub block: bool,
+    /// How long a check may take: one of [`SECONDS`].
+    pub seconds: u32,
+}
+
+impl Want {
+    /// With every choice as it comes.
+    pub fn usual(block: bool) -> Want {
+        Want {
+            warn: true,
+            block,
+            seconds: SECONDS[0],
+        }
+    }
+}
+
 const SOURCES: &str = "startup|resume|clear";
 
 pub const HOSTS: [Host; 6] = [
@@ -85,7 +107,7 @@ pub const HOSTS: [Host; 6] = [
         start: Some(("SessionStart", Some(SOURCES))),
         action: "PreToolUse",
         settings: Some(("ConfigChange", Some("user_settings|skills"))),
-        timeout: 30,
+        second: 1,
         strict: Some(r#""onFailure": "block""#),
         only_hooks: false,
         plugin: false,
@@ -96,7 +118,7 @@ pub const HOSTS: [Host; 6] = [
         start: Some(("SessionStart", Some(SOURCES))),
         action: "PreToolUse",
         settings: None,
-        timeout: 30,
+        second: 1,
         strict: None,
         only_hooks: true,
         plugin: false,
@@ -107,7 +129,7 @@ pub const HOSTS: [Host; 6] = [
         start: Some(("SessionStart", None)),
         action: "BeforeTool",
         settings: None,
-        timeout: 30_000,
+        second: 1_000,
         strict: None,
         only_hooks: false,
         plugin: false,
@@ -119,7 +141,7 @@ pub const HOSTS: [Host; 6] = [
         action: "PreToolUse",
         settings: None,
         // Seconds, but 1000 and more is taken for milliseconds.
-        timeout: 30_000,
+        second: 1_000,
         strict: None,
         only_hooks: false,
         plugin: false,
@@ -131,7 +153,7 @@ pub const HOSTS: [Host; 6] = [
         start: None,
         action: "PreToolUse",
         settings: None,
-        timeout: 30,
+        second: 1,
         strict: Some(r#""failClosed": true"#),
         only_hooks: true,
         plugin: false,
@@ -142,7 +164,7 @@ pub const HOSTS: [Host; 6] = [
         start: None,
         action: "tool.execute.before",
         settings: None,
-        timeout: 30_000,
+        second: 1_000,
         strict: None,
         only_hooks: true,
         plugin: true,
@@ -173,22 +195,29 @@ impl Host {
         block || self.start.is_some()
     }
 
+    /// Whether heim can speak there when a session starts.
+    pub fn warns(&self) -> bool {
+        self.start.is_some()
+    }
+
     /// Event and entry, in the order they go into the file.
-    fn entries(&self, program: &str, block: bool) -> Vec<(&'static str, String)> {
+    fn entries(&self, program: &str, want: Want) -> Vec<(&'static str, String)> {
         let entry = |matcher: Option<&str>, arguments: &str, strict: Option<&str>| {
             let matcher = matcher.map_or(String::new(), |m| format!(r#""matcher": "{m}", "#));
             let command = Value::from(format!("{program}{arguments}"));
             let strict = strict.map_or(String::new(), |s| format!(", {s}"));
             format!(
                 r#"{{{matcher}"hooks": [{{"type": "command", "command": {command}, "timeout": {}{strict}}}]}}"#,
-                self.timeout
+                self.second * want.seconds
             )
         };
         let mut all = Vec::new();
-        if let Some((event, matcher)) = self.start {
+        if let Some((event, matcher)) = self.start
+            && want.warn
+        {
             all.push((event, entry(matcher, WARN, None)));
         }
-        if block {
+        if want.block {
             all.push((self.action, entry(None, BLOCK, self.strict)));
             if let Some((event, matcher)) = self.settings {
                 all.push((event, entry(matcher, BLOCK, self.strict)));
@@ -313,25 +342,52 @@ impl Mode {
 }
 
 pub fn mode(host: &Host, text: &str, program: &str) -> Mode {
+    mode_as(host, text, program, true)
+}
+
+/// With `warn` off, an agent that only blocks is as it should be.
+pub fn mode_as(host: &Host, text: &str, program: &str, warn: bool) -> Mode {
     if host.plugin {
-        return match (is_our_plugin(text), text == plugin(program)) {
+        let ours = SECONDS.iter().any(|s| text == plugin(program, *s));
+        return match (is_our_plugin(text), ours) {
             (_, true) => Mode::Blocks,
             (true, false) => Mode::Other,
             (false, false) => Mode::None,
         };
     }
     let settings: Value = serde_json::from_str(text).unwrap_or_default();
+    let does = |warn, block| {
+        SECONDS.iter().any(|&seconds| {
+            let want = Want {
+                warn,
+                block,
+                seconds,
+            };
+            holds(host, text, program, want)
+        })
+    };
     if !all_entries(&settings).any(|(_, e)| is_ours(e)) {
         Mode::None
     } else if settings["disableAllHooks"] == true {
         Mode::Off
-    } else if holds(host, text, program, true) {
+    } else if does(warn, true) {
         Mode::Blocks
-    } else if holds(host, text, program, false) && host.takes(false) {
+    } else if does(true, false) && host.takes(false) {
         Mode::Warns
     } else {
         Mode::Other
     }
+}
+
+/// Whether heim is in `text` at all, in any version of its entries.
+pub fn has_any(text: &str) -> bool {
+    is_our_plugin(text) || count_ours(text) > 0
+}
+
+/// Whether heim is there when a session starts.
+pub fn has_warning(text: &str) -> bool {
+    let settings: Value = serde_json::from_str(text).unwrap_or_default();
+    all_entries(&settings).any(|(_, e)| is_ours(e) && e.to_string().contains(WARN))
 }
 
 /// Whether `text` asks heim before every action, in any version of the entry.
@@ -349,10 +405,8 @@ pub fn blocking_programs(host: &Host, text: &str) -> Vec<String> {
     let all = all_entries(&settings).filter(|(event, _)| *event == host.action);
     all.filter_map(|(_, e)| our_program(e))
         .filter(|p| {
-            let wanted = host.entries(p, true);
-            wanted
-                .iter()
-                .any(|(event, entry)| *event == host.action && has(&settings, event, entry))
+            every_form(host, p)
+                .any(|(event, entry)| event == host.action && has(&settings, event, &entry))
         })
         .map(|p| p.trim_matches(['\'', '"']).to_owned())
         .collect()
@@ -402,9 +456,9 @@ fn has(settings: &Value, event: &str, entry: &str) -> bool {
 }
 
 /// Whether every entry is there as this heim writes it.
-fn holds(host: &Host, text: &str, program: &str, block: bool) -> bool {
+fn holds(host: &Host, text: &str, program: &str, want: Want) -> bool {
     let settings: Value = serde_json::from_str(text).unwrap_or_default();
-    let wanted = host.entries(program, block);
+    let wanted = host.entries(program, want);
     wanted
         .iter()
         .all(|(event, entry)| has(&settings, event, entry))
@@ -415,21 +469,43 @@ fn count_ours(text: &str) -> usize {
     all_entries(&settings).filter(|(_, e)| is_ours(e)).count()
 }
 
-fn plugin(program: &str) -> String {
-    PLUGIN.replace("PROGRAM", program)
+/// The entries heim can have written for `program`, one for each time limit.
+fn every_form<'a>(
+    host: &'a Host,
+    program: &'a str,
+) -> impl Iterator<Item = (&'static str, String)> + 'a {
+    SECONDS.into_iter().flat_map(move |seconds| {
+        let want = Want {
+            seconds,
+            ..Want::usual(true)
+        };
+        host.entries(program, want)
+    })
+}
+
+fn plugin(program: &str, seconds: u32) -> String {
+    // The path last: it may hold any text.
+    PLUGIN
+        .replace("MILLISECONDS", &(seconds * 1000).to_string())
+        .replace("PROGRAM", program)
 }
 
 /// `text` with the entries for `program`, and without earlier ones of heim.
 pub fn set(host: &Host, text: &str, program: &str, block: bool) -> Result<String> {
+    set_as(host, text, program, Want::usual(block))
+}
+
+/// [`set`], with the choices of the operator.
+pub fn set_as(host: &Host, text: &str, program: &str, want: Want) -> Result<String> {
     if host.plugin {
-        return match (block, text.is_empty() || is_our_plugin(text)) {
-            (true, true) => Ok(plugin(program)),
+        return match (want.block, text.is_empty() || is_our_plugin(text)) {
+            (true, true) => Ok(plugin(program, want.seconds)),
             (true, false) => Err(refuse("heim did not write its plugin file")),
             (false, _) => remove(text),
         };
     }
-    let wanted = host.entries(program, block);
-    if holds(host, text, program, block) && count_ours(text) == wanted.len() {
+    let wanted = host.entries(program, want);
+    if holds(host, text, program, want) && count_ours(text) == wanted.len() {
         return Ok(text.to_owned());
     }
     let mut new = match remove(text)? {
@@ -440,7 +516,7 @@ pub fn set(host: &Host, text: &str, program: &str, block: bool) -> Result<String
     for (event, entry) in &wanted {
         new = insert(&new, event, entry)?;
     }
-    match holds(host, &new, program, block) && without_ours(&new)? == rest {
+    match holds(host, &new, program, want) && without_ours(&new)? == rest {
         true => Ok(new),
         false => Err(refuse("it is not written the way heim expects")),
     }
@@ -484,7 +560,7 @@ pub fn remove(text: &str) -> Result<String> {
     let wanted = without_ours(text)?;
     // As heim wrote it: the file goes back to what it was.
     let program = our_program(first).unwrap_or_default();
-    let written = HOSTS.iter().flat_map(|h| h.entries(program, true));
+    let written = HOSTS.iter().flat_map(|h| every_form(h, program));
     let forms = written.flat_map(|(event, entry)| insertions(event, &entry));
     for inserted in forms {
         for form in [format!("{inserted},"), inserted] {
@@ -632,6 +708,51 @@ mod tests {
                 assert_eq!(set(host, &blocks, HEIM, false).unwrap(), warns);
             }
         }
+    }
+
+    #[test]
+    fn every_choice_goes_in_and_out() {
+        let text = "{\n  \"model\": \"opus\"\n}\n";
+        for host in &HOSTS {
+            let start = if host.plugin { "" } else { text };
+            for seconds in SECONDS {
+                for (warn, block) in [(true, true), (true, false), (false, true)] {
+                    if (host.plugin || !host.warns()) && (warn || !block) {
+                        continue;
+                    }
+                    let want = Want {
+                        warn,
+                        block,
+                        seconds,
+                    };
+                    let new = set_as(host, start, HEIM, want).unwrap();
+                    let expected = if block { Mode::Blocks } else { Mode::Warns };
+                    assert_eq!(mode_as(host, &new, HEIM, warn), expected, "{new}");
+                    assert_eq!((has_block(&new), has_warning(&new)), (block, warn));
+                    assert!(has_any(&new));
+                    let time = (host.second * seconds).to_string();
+                    assert!(new.contains(&time), "{new}");
+                    assert_eq!(set_as(host, &new, HEIM, want).unwrap(), new);
+                    // Back to the usual, and out.
+                    let usual = set(host, &new, HEIM, true).unwrap();
+                    assert_eq!(usual, set(host, start, HEIM, true).unwrap());
+                    assert_eq!(remove(&new).unwrap(), start);
+                }
+            }
+        }
+        // The warning is missed unless the user chose to do without.
+        let claude = &HOSTS[0];
+        let want = Want {
+            warn: false,
+            ..Want::usual(true)
+        };
+        let quiet = set_as(claude, text, HEIM, want).unwrap();
+        assert_eq!(mode(claude, &quiet, HEIM), Mode::Other);
+        // A time that nobody can choose is not what heim writes.
+        let short = set(claude, text, HEIM, true)
+            .unwrap()
+            .replace("\"timeout\": 30", "\"timeout\": 1");
+        assert_eq!(mode(claude, &short, HEIM), Mode::Other);
     }
 
     #[test]

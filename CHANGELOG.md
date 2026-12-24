@@ -2,6 +2,10 @@
 
 ## 1.1.0 (not released)
 
+- **More in `heim config`**: whether each agent tells you of changes when a session starts, how long a check may take (30, 60 or
+  120 seconds, for a busy disk), which checks are logged (all, only what did not pass, none), and whether the log has file
+  names. The first three are signed with the list of `heim approve` and ask for your passphrase. If you change one of them,
+  `heim` 1.0 cannot read that list: set it back before you go back to 1.0.
 - **`heim changes` and `heim approve` say the time of the approval**, not only the day ("on 2026-12-23 21:28 UTC"), in
   UTC so that two machines say the same.
 
