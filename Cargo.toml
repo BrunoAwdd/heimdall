@@ -1,6 +1,6 @@
 [package]
 name = "heimdall"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 description = "Cryptographic trust layer for AI agent instruction documents"
 license = "Apache-2.0"

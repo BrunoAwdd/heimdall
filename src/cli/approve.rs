@@ -2,9 +2,9 @@
 //! what is different from the last time the operator looked.
 
 use super::*;
-use crate::approved::{self, Approved, Change, Kinds, date};
+use crate::approved::{self, Approved, Change, Choices, Kinds, Log, when};
 use crate::diff;
-use crate::hook::{self, Host};
+use crate::hook::{self, Host, Want};
 use crate::platform;
 use crate::scan::{FileScan, TrustOf};
 use std::collections::BTreeMap;
@@ -16,6 +16,7 @@ const LOOK_AGAIN: [Duration; 3] = [
     Duration::from_millis(250),
     Duration::from_millis(500),
 ];
+const TRUST_IN_CODEX: &str = "Codex does not run a new check until you trust it, and does not say so: open Codex, type /hooks and trust it.";
 /// Lines of `heim changes`; the rest is counted.
 const SHOWN: usize = 40;
 /// Lines of the difference in one file.
@@ -190,6 +191,14 @@ impl Since {
             .collect()
     }
 
+    /// What to log of this run. Without a list to rely on, everything.
+    fn log(&self) -> Log {
+        match self {
+            Since::Approved { list, .. } => list.choices.log,
+            _ => Log::All,
+        }
+    }
+
     pub(super) fn exit_code(&self) -> u8 {
         match self {
             Since::Nothing => 0,
@@ -227,7 +236,7 @@ impl Since {
                 changes,
                 unread,
             } => {
-                let (n, day) = (changes.iter().filter(|c| c.counts()).count(), date(list.at));
+                let (n, day) = (changes.iter().filter(|c| c.counts()).count(), when(list.at));
                 println!();
                 match n {
                     0 => println!("Nothing new or changed since you approved it on {day}."),
@@ -344,6 +353,7 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
             "",
             Vec::new(),
             (looks, passed),
+            since.log(),
         );
         if let Some(answer) = hook_answer(&since) {
             println!("{answer}");
@@ -394,7 +404,7 @@ fn hook_answer(since: &Since) -> Option<Value> {
             let mut text = format!(
                 "heim: {} file(s) that Claude Code or another agent loads are new or changed since you approved them on {}:\n",
                 all.len(),
-                date(list.at)
+                when(list.at)
             );
             for l in all.iter().take(SHOWN_IN_HOOK) {
                 text.push_str(&format!("  {}\n", l.line()));
@@ -415,6 +425,7 @@ pub(super) fn block(store: &TrustStore) -> u8 {
     let trust = skills::trust_of(store).ok();
     let (since, looks, passed) = since_settled(store, trust.as_ref().map(|t| t as &TrustOf<'_>));
     let names = since.names().into_iter().take(10).collect();
+    let log = since.log();
     let (result, files, why, names) = match since {
         Since::Nothing => (
             "no-list",
@@ -445,6 +456,7 @@ pub(super) fn block(store: &TrustStore) -> u8 {
         &why,
         names,
         (looks, passed),
+        log,
     );
     if result == "pass" {
         return 0;
@@ -463,11 +475,18 @@ fn log_check(
     started: std::time::Instant,
     files: usize,
     why: &str,
-    names: Vec<String>,
-    (looks, passed): (usize, Vec<String>),
+    mut names: Vec<String>,
+    (looks, mut passed): (usize, Vec<String>),
+    log: Log,
 ) {
-    if !store.is_initialized() {
+    // A stop that a second look prevented is worth a line too, although it passed.
+    let takes = log.takes(result) || (log == Log::Blocks && looks > 1);
+    if !takes || !store.is_initialized() {
         return;
+    }
+    if store.load_config().is_ok_and(|c| !c.log_file_names) {
+        names.clear();
+        passed.clear();
     }
     let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return;
@@ -593,10 +612,32 @@ fn check_names(store: &TrustStore, agents: &[String]) -> Result<()> {
     }
 }
 
+impl From<Want> for Does {
+    fn from(want: Want) -> Does {
+        match (want.block, want.warn) {
+            (true, _) => Does::Blocks,
+            (false, true) => Does::Warns,
+            (false, false) => Does::Nothing,
+        }
+    }
+}
+
+fn wanted(host: &Host, block: bool, choices: &Choices) -> Want {
+    Want {
+        warn: host.warns() && !choices.quiet.contains(host.agent),
+        block,
+        seconds: choices.seconds,
+    }
+}
+
 /// What the settings will be, before anything is asked. An agent that the user
 /// did not name with `--block` stays as it is. Also says which agents have to
 /// stay without.
-fn plan_hooks(store: &TrustStore, block: Option<&[String]>) -> Result<(Vec<Edit>, Vec<String>)> {
+fn plan_hooks(
+    store: &TrustStore,
+    block: Option<&[String]>,
+    choices: &Choices,
+) -> Result<(Vec<Edit>, Vec<String>)> {
     let (mut edits, mut without) = (Vec::new(), Vec::new());
     for (host, path) in hosts(store) {
         let program = own_program(host)?;
@@ -604,9 +645,10 @@ fn plan_hooks(store: &TrustStore, block: Option<&[String]>) -> Result<(Vec<Edit>
         let text = old.clone().unwrap_or_default();
         let asked = block.is_some_and(|agents| is_named(agents, host));
         let block = asked || hook::has_block(&text);
-        let new = match host.takes(block) {
-            true => hook::set(host, &text, &program, block),
-            false if text.is_empty() || hook::has_block(&text) => hook::remove(&text),
+        let want = wanted(host, block, choices);
+        let new = match want.warn || want.block {
+            true => hook::set_as(host, &text, &program, want),
+            false if hook::has_any(&text) => hook::remove(&text),
             false => Ok(text.clone()),
         };
         match new {
@@ -616,11 +658,7 @@ fn plan_hooks(store: &TrustStore, block: Option<&[String]>) -> Result<(Vec<Edit>
                 path,
                 old,
                 new: (!is_left_over(host, &new)).then_some(new),
-                does: match (block, host.takes(false)) {
-                    (true, _) => Does::Blocks,
-                    (false, true) => Does::Warns,
-                    (false, false) => Does::Nothing,
-                },
+                does: want.into(),
             }),
             Err(e) if host.agent == "claude" => return Err(e),
             Err(e) => without.push(format!("{}: {e}", host.agent)),
@@ -654,7 +692,7 @@ pub(super) fn approve(
     let mut seen = approved::observe(&store.paths);
     let (edits, without) = match no_hook {
         true => Default::default(),
-        false => plan_hooks(store, block)?,
+        false => plan_hooks(store, block, &approved::choices(store))?,
     };
 
     let before = match approved::load(store) {
@@ -674,11 +712,11 @@ pub(super) fn approve(
             if differences.is_empty() && edits.is_empty() {
                 println!(
                     "Nothing changed since you approved it on {}.",
-                    date(list.at)
+                    when(list.at)
                 );
                 return Ok(0);
             }
-            println!("Since you approved it on {}:", date(list.at));
+            println!("Since you approved it on {}:", when(list.at));
             let looked = look(differences, trust);
             if looked.is_empty() {
                 println!("  only files that you signed one by one");
@@ -770,9 +808,7 @@ pub(super) fn approve(
         .iter()
         .any(|e| e.host.agent == "codex" && e.new.is_some())
     {
-        println!(
-            "Codex does not run a new check until you trust it, and does not say so: open Codex, type /hooks and trust it."
-        );
+        println!("{TRUST_IN_CODEX}");
     }
     Ok(0)
 }
@@ -783,14 +819,16 @@ pub(super) fn unblock(store: &TrustStore, agents: &[String], json: bool) -> Resu
     require_init(store)?;
     require_terminal()?;
     check_names(store, agents)?;
+    let choices = approved::choices(store);
     let mut edits = Vec::new();
     for (host, path) in hosts(store) {
         let text = policy::read_existing(&policy::resolve(&path))?.unwrap_or_default();
         if !is_named(agents, host) || !hook::has_block(&text) {
             continue;
         }
-        let new = match host.takes(false) {
-            true => hook::set(host, &text, &own_program(host)?, false)?,
+        let want = wanted(host, false, &choices);
+        let new = match want.warn {
+            true => hook::set_as(host, &text, &own_program(host)?, want)?,
             false => hook::remove(&text)?,
         };
         edits.push(Edit {
@@ -813,16 +851,7 @@ pub(super) fn unblock(store: &TrustStore, agents: &[String], json: bool) -> Resu
     }
     // Without a list that can be used there is nothing to keep in step.
     if let Ok(Some(list)) = approved::load(store) {
-        let key = unlock(store)?;
-        let mut files = approved::Seen::default();
-        files.files = list.files;
-        for e in &edits {
-            // One that was changed by somebody else stays a change.
-            if files.holds(&e.path, e.old.as_deref()) {
-                files.put(&e.path, e.new.as_deref());
-            }
-        }
-        approved::save(store, files.files, &key, list.at)?;
+        keep_in_step(store, list, &edits)?;
     }
     log_event(store, "unblock", json!({ "agents": names }));
     edits.iter().try_for_each(write_hooks)?;
@@ -836,6 +865,82 @@ pub(super) fn unblock(store: &TrustStore, agents: &[String], json: bool) -> Resu
         ),
     }
     Ok(0)
+}
+
+/// Signs `list` again with what heim is about to write, and nothing else that
+/// changed. Asks for the passphrase.
+fn keep_in_step(store: &TrustStore, list: Approved, edits: &[Edit]) -> Result<()> {
+    let key = unlock(store)?;
+    let mut files = approved::Seen::default();
+    files.files = list.files;
+    for e in edits {
+        if policy::read_existing(&policy::resolve(&e.path))? != e.old {
+            return Err(Error::Refused(format!(
+                "{} changed while you were looking; nothing was changed, run it again",
+                e.path.display()
+            )));
+        }
+        // One that was changed by somebody else stays a change.
+        if files.holds(&e.path, e.old.as_deref()) {
+            files.put(&e.path, e.new.as_deref());
+        }
+    }
+    approved::save_with(store, files.files, list.choices, &key, list.at).map(drop)
+}
+
+/// For `heim config`: how the check behaves. Approves nothing, like
+/// [`unblock`]. `what` says to the user what is about to change.
+pub(super) fn choose(store: &TrustStore, choices: Choices, what: &str) -> Result<()> {
+    require_init(store)?;
+    require_terminal()?;
+    let Some(mut list) = approved::load(store)? else {
+        return Err(Error::Refused(
+            "this is kept with the list of what you approved, and there is none yet; run `heim approve` first".into(),
+        ));
+    };
+    if list.choices == choices {
+        println!("Nothing to change.");
+        return Ok(());
+    }
+    // An agent that heim is not in yet gets its check from `heim approve`,
+    // unless it was only quiet.
+    let was_quiet = |host: &Host| list.choices.quiet.contains(host.agent);
+    let (mut edits, _) = plan_hooks(store, None, &choices)?;
+    edits.retain(|e| {
+        let old = e.old.as_deref().unwrap_or_default();
+        hook::has_any(old) || (was_quiet(e.host) && !choices.quiet.contains(e.host.agent))
+    });
+    let mut summary = format!("You are about to {what}. This approves nothing.");
+    let names: Vec<&str> = edits.iter().map(|e| e.host.agent).collect();
+    if !names.is_empty() {
+        summary.push_str(&format!(
+            "\nheim writes this into the settings of {}.",
+            names.join(", ")
+        ));
+    }
+    if !confirm(&summary)? {
+        return Err(Error::Refused("nothing was changed".into()));
+    }
+    list.choices = choices;
+    let details = json!({
+        "seconds": list.choices.seconds,
+        "log": list.choices.log.as_str(),
+        "quiet": list.choices.quiet,
+    });
+    keep_in_step(store, list, &edits)?;
+    log_event(store, "config", details);
+    edits.iter().try_for_each(write_hooks)?;
+    println!("Changed.");
+    if !names.is_empty() {
+        println!("Restart the sessions that are open.");
+    }
+    if edits
+        .iter()
+        .any(|e| e.host.agent == "codex" && e.new.is_some())
+    {
+        println!("{TRUST_IN_CODEX}");
+    }
+    Ok(())
 }
 
 fn write_hooks(edit: &Edit) -> Result<()> {
@@ -889,8 +994,22 @@ pub(super) fn hook_state(store: &TrustStore, agent: &str) -> Option<&'static str
     }
     let (_, path) = hosts(store).into_iter().find(|(h, _)| h.agent == agent)?;
     let text = policy::read_existing(&policy::resolve(&path)).ok()??;
-    let mode = hook::mode(host, &text, &own_program(host).ok()?);
+    let warn = !approved::choices(store).quiet.contains(agent);
+    let mode = hook::mode_as(host, &text, &own_program(host).ok()?, warn);
     (mode != hook::Mode::None).then_some(mode.as_str())
+}
+
+/// The agents where heim can speak when a session starts, and whether it does.
+pub(super) fn warnings(store: &TrustStore) -> Vec<(&'static str, bool)> {
+    let hosts = hosts(store).into_iter().filter(|(h, _)| h.warns());
+    hosts
+        .map(|(host, path)| {
+            let text = policy::read_existing(&policy::resolve(&path))
+                .ok()
+                .flatten();
+            (host.agent, hook::has_warning(&text.unwrap_or_default()))
+        })
+        .collect()
 }
 
 /// Whether Codex runs the hooks of heim; `None` for the other agents, which do

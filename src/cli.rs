@@ -237,8 +237,9 @@ pub enum Command {
     },
     /// Show trust store and agent integration status.
     Status,
-    /// See and change your settings: which agents to block, how long signatures
-    /// last. Asks in your terminal; elsewhere it only shows them.
+    /// See and change your settings: which agents to block or to warn, how long
+    /// a check may take, what is logged, how long signatures last. Asks in your
+    /// terminal; elsewhere it only shows them.
     Config,
     /// Revoke the current version of a document, or a whole authority key
     /// (interactive terminal only).
