@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (not released)
+## 1.1.0 (2026-12-24)
 
 - **More in `heim config`**: whether each agent tells you of changes when a session starts, how long a check may take (30, 60 or
   120 seconds, for a busy disk), which checks are logged (all, only what did not pass, none), and whether the log has file
