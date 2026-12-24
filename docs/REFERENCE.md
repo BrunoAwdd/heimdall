@@ -440,6 +440,25 @@ Windows: `C:\Program Files\ClaudeCode\`):
 
 Each user still approves with their own key. Use the [anchor](#the-anchor-optional-with-root) too, so that a replaced key is noticed.
 
+### Following the check: `checks.jsonl`
+
+Every run of the check (before an action, and when a session starts) adds one line to
+`~/.config/heimdall/audit/checks.jsonl` (mode 0600; at 1 MiB it becomes `checks.jsonl.1`, and one old file is kept):
+
+```json
+{"mode":"block","result":"block","ms":212,"files":2,"why":"2 changed (claude skills)","names":["CHANGED synced/id/widget/SKILL.md"],"io_stall":3.1,"ts":1798070000}
+```
+
+`result` is `pass`, `block`, `warn` (at session start), `no-list` or `broken`. `ms` is how long the check took, and
+`io_stall` is the share of the last 10 seconds that everything on the machine waited for the disk (Linux). A check that
+is slow and stopped is easy to tell from one that found a change. The names are escaped and are for you: they never
+reach the agent through the message that stops an action. To follow it:
+
+```sh
+tail -f ~/.config/heimdall/audit/checks.jsonl
+jq -c 'select(.result != "pass")' ~/.config/heimdall/audit/checks.jsonl   # only what stopped or warned
+```
+
 ## Configuration
 
 `heim config` shows your settings in a list and changes the one whose number you type:

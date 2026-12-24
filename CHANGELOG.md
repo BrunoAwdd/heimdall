@@ -4,6 +4,11 @@
 
 The first release. There was no 0.4: everything below is new since 0.3.
 
+- **A log of the check.** Each run of `heim changes --block` and of the check at session start adds a line to
+  `~/.config/heimdall/audit/checks.jsonl`: result, how long it took, how many files, what kind of change, and how busy
+  the disk was. It makes a slow check visible, and it shows which file keeps stopping you. It never prints anything,
+  and it is kept to about 2 MiB.
+
 - **The block says why.** The message that stops an action now says what is different ("1 changed (claude skills),
   1 new (codex instructions)", and how many the scan marks high-risk) and tells the agent to relay it to you first.
   It uses only words heim chose: the name of a file never reaches the agent through it, because a name could be
