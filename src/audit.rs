@@ -116,3 +116,52 @@ impl EventLog {
             .map_err(|e| Error::io(&path, e))
     }
 }
+
+/// One line for each run of the check that agents start before an action
+/// (`heim changes --block`) and when a session starts, so that the operator can
+/// follow what it did and how long it took. It never speaks: whatever it prints
+/// would reach the agent, and a log that cannot be written must not stop work.
+pub struct CheckLog {
+    dir: PathBuf,
+}
+
+/// Past this the file becomes `checks.jsonl.1` (one old file is kept).
+const CHECKS_MAX: u64 = 1 << 20;
+
+impl CheckLog {
+    pub fn new(paths: &Paths) -> CheckLog {
+        CheckLog {
+            dir: paths.audit_dir(),
+        }
+    }
+
+    pub fn record(&self, mut details: serde_json::Value, now: u64) {
+        let _ = self.write(&mut details, now);
+    }
+
+    fn write(&self, details: &mut serde_json::Value, now: u64) -> Result<()> {
+        create_private_dir(&self.dir)?;
+        let path = self.dir.join("checks.jsonl");
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > CHECKS_MAX) {
+            let _ = std::fs::rename(&path, self.dir.join("checks.jsonl.1"));
+        }
+        details["ts"] = serde_json::json!(now);
+        let mut line = details.to_string();
+        line.push('\n');
+        let mut file =
+            crate::platform::append_file(&path, 0o600).map_err(|e| Error::io(&path, e))?;
+        file.write_all(line.as_bytes())
+            .map_err(|e| Error::io(&path, e))
+    }
+}
+
+/// How much of the last 10 seconds the machine spent with everything waiting
+/// for the disk (Linux only), as a percentage. Slow checks have this cause.
+pub fn io_stall_percent() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/pressure/io").ok()?;
+    let full = text.lines().find(|l| l.starts_with("full "))?;
+    full.split_whitespace()
+        .find_map(|w| w.strip_prefix("avg10="))?
+        .parse()
+        .ok()
+}

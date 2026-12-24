@@ -8,6 +8,7 @@ use crate::hook::{self, Host};
 use crate::platform;
 use crate::scan::{FileScan, TrustOf};
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Lines of `heim changes`; the rest is counted.
 const SHOWN: usize = 40;
@@ -267,8 +268,30 @@ pub(super) fn print_next(store: &TrustStore, setup: bool) {
 pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<u8> {
     let trust = skills::trust_of(store).ok();
     let trust = trust.as_ref().map(|t| t as &TrustOf<'_>);
+    let started = std::time::Instant::now();
     let since = since(store, trust);
     if for_hook {
+        let (result, files) = match &since {
+            Since::Nothing => ("no-list", 0),
+            Since::Broken(_) => ("broken", 0),
+            Since::Approved { changes, .. } => {
+                match changes.iter().filter(|c| c.counts()).count() {
+                    0 => ("pass", 0),
+                    n => ("block", n),
+                }
+            }
+        };
+        // At the start of a session nothing is stopped: it only tells.
+        let result = if result == "block" { "warn" } else { result };
+        log_check(
+            store,
+            "session-start",
+            result,
+            started,
+            files,
+            "",
+            Vec::new(),
+        );
         if let Some(answer) = hook_answer(&since) {
             println!("{answer}");
         }
@@ -335,26 +358,72 @@ fn hook_answer(since: &Since) -> Option<Value> {
 /// What `heim changes --block` ends with: 0 lets the action pass, 2 stops it.
 /// Whatever keeps heim from comparing stops it too.
 pub(super) fn block(store: &TrustStore) -> u8 {
+    let started = std::time::Instant::now();
     let trust = skills::trust_of(store).ok();
-    let (files, why) = match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>)) {
+    let (result, files, why, names) = match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>))
+    {
         Since::Nothing => (
+            "no-list",
             0,
             "the list of what the user approved is missing".to_owned(),
+            Vec::new(),
         ),
         Since::Broken(_) => (
+            "broken",
             0,
             "the list of what the user approved cannot be relied on".to_owned(),
+            Vec::new(),
         ),
         Since::Approved { changes, .. } => {
             let counted: Vec<&Looked> = changes.iter().filter(|c| c.counts()).collect();
-            if counted.is_empty() {
-                return 0;
+            let names = counted
+                .iter()
+                .take(10)
+                .map(|l| format!("{} {}", l.change.change.as_str(), l.change.shown))
+                .collect();
+            match counted.is_empty() {
+                true => ("pass", 0, String::new(), names),
+                false => ("block", counted.len(), kinds_of(&counted), names),
             }
-            (counted.len(), kinds_of(&counted))
         }
     };
+    log_check(store, "block", result, started, files, &why, names);
+    if result == "pass" {
+        return 0;
+    }
     eprintln!("{}", hook::stopped(files, &why));
     2
+}
+
+/// What `checks.jsonl` keeps of one run. The names are escaped by `shown`; they
+/// are for the operator who reads the file, and never go into what the agent is told.
+fn log_check(
+    store: &TrustStore,
+    mode: &str,
+    result: &str,
+    started: std::time::Instant,
+    files: usize,
+    why: &str,
+    names: Vec<String>,
+) {
+    if !store.is_initialized() {
+        return;
+    }
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    crate::audit::CheckLog::new(&store.paths).record(
+        json!({
+            "mode": mode,
+            "result": result,
+            "ms": started.elapsed().as_millis() as u64,
+            "files": files,
+            "why": why,
+            "names": names,
+            "io_stall": crate::audit::io_stall_percent(),
+        }),
+        now.as_secs(),
+    );
 }
 
 /// "2 changed (claude skills), 1 new (codex plugins)": only what heim knows

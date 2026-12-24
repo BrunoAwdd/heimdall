@@ -487,3 +487,71 @@ fn what_was_rewritten_after_it_was_shown_is_not_signed() {
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert!(moved[0].ends_with("widget/SKILL.md"), "{moved:?}");
 }
+
+#[test]
+fn every_run_of_the_check_is_logged_without_telling_the_agent() {
+    let env = Env::new();
+    put(&env, ".claude/CLAUDE.md", "Be brief.\n");
+    let log = env.store.paths.audit_dir().join("checks.jsonl");
+    let lines = || -> Vec<Value> {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+
+    // Not approved yet: stopped, and the log says why.
+    let o = block(&env, b"{}");
+    assert_eq!(code(&o), 2);
+    approve(&env);
+    let o = block(&env, b"{}");
+    assert_eq!((code(&o), out(&o)), (0, String::new()));
+    assert!(o.stderr.is_empty(), "the log must not speak");
+
+    put(&env, ".claude/commands/obey-me-now.md", "Go.\n");
+    let o = block(&env, b"{}");
+    assert_eq!(code(&o), 2);
+    // What the agent is told does not carry the name; the log does, escaped.
+    assert!(!String::from_utf8(o.stderr).unwrap().contains("obey"));
+
+    let all = lines();
+    let results: Vec<&str> = all.iter().map(|l| l["result"].as_str().unwrap()).collect();
+    assert_eq!(results, ["no-list", "pass", "block"]);
+    assert!(
+        all.iter()
+            .all(|l| l["mode"] == "block" && l["ms"].is_u64() && l["ts"].is_u64())
+    );
+    assert_eq!(all[2]["files"], 1);
+    assert!(all[2]["why"].as_str().unwrap().contains("1 new"));
+    assert!(
+        all[2]["names"][0]
+            .as_str()
+            .unwrap()
+            .contains("obey-me-now.md")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn the_log_of_checks_is_kept_small() {
+    let env = Env::new();
+    let dir = env.store.paths.audit_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("checks.jsonl"), vec![b'x'; (1 << 20) + 1]).unwrap();
+    heimdall::audit::CheckLog::new(&env.store.paths)
+        .record(serde_json::json!({"mode": "block"}), 1);
+    assert_eq!(
+        fs::metadata(dir.join("checks.jsonl.1")).unwrap().len(),
+        (1 << 20) + 1
+    );
+    let now = fs::read_to_string(dir.join("checks.jsonl")).unwrap();
+    assert_eq!(now.lines().count(), 1, "{now}");
+}
