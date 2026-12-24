@@ -26,6 +26,13 @@ pub struct Config {
     /// (`sign --no-expiry` overrides it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_expiry_days: Option<u64>,
+    /// Whether `checks.jsonl` has the names of the files that stopped an agent.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub log_file_names: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -35,6 +42,7 @@ impl Default for Config {
             telemetry: false,
             mode: "advisory".into(),
             default_expiry_days: None,
+            log_file_names: true,
         }
     }
 }

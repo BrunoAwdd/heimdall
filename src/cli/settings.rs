@@ -4,6 +4,7 @@
 //! the agent, so that this never shows a block that is not there.
 
 use super::*;
+use crate::approved::{self, Choices, Log, SECONDS};
 use crate::config::{Config, MAX_EXPIRY_DAYS};
 
 enum Item {
@@ -12,7 +13,19 @@ enum Item {
         state: Option<&'static str>,
         trusted: Option<bool>,
     },
+    /// Whether heim speaks when a session of the agent starts.
+    Warn {
+        agent: &'static str,
+        on: bool,
+    },
+    Seconds(u32),
+    Log(Log),
+    Names(bool),
     Expiry(Option<u64>),
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 impl Item {
@@ -26,6 +39,10 @@ impl Item {
                 Some("blocks") => "on".into(),
                 _ => "off".into(),
             },
+            Item::Warn { on, .. } => on_off(*on).into(),
+            Item::Seconds(s) => format!("{s} seconds"),
+            Item::Log(log) => log.as_str().into(),
+            Item::Names(on) => on_off(*on).into(),
             Item::Expiry(None) => "no limit".into(),
             Item::Expiry(Some(days)) => format!("{days} days"),
         }
@@ -34,13 +51,18 @@ impl Item {
     fn name(&self) -> String {
         match self {
             Item::Block { agent, .. } => format!("block {agent}"),
+            Item::Warn { agent, .. } => format!("warn {agent}"),
+            Item::Seconds(_) => "check may take".into(),
+            Item::Log(_) => "log checks".into(),
+            Item::Names(_) => "names in log".into(),
             Item::Expiry(_) => "signatures last".into(),
         }
     }
 }
 
 fn items(store: &TrustStore) -> Result<Vec<Item>> {
-    let expiry = store.load_config()?.default_expiry_days;
+    let config = store.load_config()?;
+    let choices = approved::choices(store);
     let mut items: Vec<Item> = approve::blockable(store)
         .into_iter()
         .map(|agent| Item::Block {
@@ -49,25 +71,37 @@ fn items(store: &TrustStore) -> Result<Vec<Item>> {
             trusted: approve::hook_trusted(store, agent),
         })
         .collect();
-    items.push(Item::Expiry(expiry));
+    items.extend(
+        approve::warnings(store)
+            .into_iter()
+            .map(|(agent, on)| Item::Warn { agent, on }),
+    );
+    items.extend([
+        Item::Seconds(choices.seconds),
+        Item::Log(choices.log),
+        Item::Names(config.log_file_names),
+        Item::Expiry(config.default_expiry_days),
+    ]);
     Ok(items)
 }
 
 pub(super) fn config(store: &TrustStore, json: bool) -> Result<u8> {
     require_init(store)?;
     if json {
-        let mut block = serde_json::Map::new();
-        let mut days = None;
+        let mut all = json!({ "block": {}, "warn": {} });
         for item in items(store)? {
             match item {
                 Item::Block { agent, state, .. } => {
-                    let on = matches!(state, Some("blocks" | "enforced"));
-                    block.insert(agent.to_owned(), json!(on));
+                    all["block"][agent] = json!(matches!(state, Some("blocks" | "enforced")));
                 }
-                Item::Expiry(d) => days = d,
+                Item::Warn { agent, on } => all["warn"][agent] = json!(on),
+                Item::Seconds(s) => all["check_seconds"] = json!(s),
+                Item::Log(log) => all["log"] = json!(log.as_str()),
+                Item::Names(on) => all["log_file_names"] = json!(on),
+                Item::Expiry(days) => all["default_expiry_days"] = json!(days),
             }
         }
-        println!("{}", json!({ "block": block, "default_expiry_days": days }));
+        println!("{all}");
         return Ok(0);
     }
     let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
@@ -101,11 +135,15 @@ pub(super) fn config(store: &TrustStore, json: bool) -> Result<u8> {
 fn print(items: &[Item]) {
     println!("Settings of heim\n");
     for (i, item) in items.iter().enumerate() {
-        println!("  {}  {:<17} {}", i + 1, item.name(), item.value());
+        println!("  {:>2}  {:<17} {}", i + 1, item.name(), item.value());
     }
     println!(
         "\n  block: stop every action of that agent while something it loads is not as you approved it.\n         \
          Off, heim still tells you.\n  \
+         warn: say it when a session of that agent starts.\n  \
+         check may take: more helps when the disk is busy. Past it, claude, grok and opencode stop the action; the others let it pass.\n  \
+         log checks: all, only those that did not pass, or none (audit/checks.jsonl).\n  \
+         names in log: the files that stopped the agent, not only how many.\n  \
          signatures last: for `heim sign`, when you do not say how long."
     );
 }
@@ -119,6 +157,69 @@ fn change(store: &TrustStore, item: &Item) -> Result<()> {
             Some("blocks") => approve::unblock(store, &[agent.to_string()], false).map(drop),
             _ => approve::approve(store, false, Some(&[agent.to_string()]), false).map(drop),
         },
+        Item::Warn { agent, on } => {
+            let mut choices = approved::choices(store);
+            let what = match on {
+                true => {
+                    choices.quiet.insert((*agent).to_owned());
+                    format!(
+                        "stop heim from telling you of changes when a session of {agent} starts"
+                    )
+                }
+                false if choices.quiet.remove(*agent) => {
+                    format!("let heim tell you of changes when a session of {agent} starts")
+                }
+                false => {
+                    return Err(Error::Refused(format!(
+                        "heim is not in the settings of {agent} yet; `heim approve` puts it there"
+                    )));
+                }
+            };
+            approve::choose(store, choices, &what)
+        }
+        Item::Seconds(_) => {
+            let answer = prompt("", "Seconds (30, 60 or 120): ")?;
+            let seconds = answer
+                .parse()
+                .ok()
+                .filter(|s| SECONDS.contains(s))
+                .ok_or_else(|| {
+                    Error::Refused("answer 30, 60 or 120; nothing was changed".into())
+                })?;
+            let choices = Choices {
+                seconds,
+                ..approved::choices(store)
+            };
+            approve::choose(
+                store,
+                choices,
+                &format!("let each check take up to {seconds} seconds"),
+            )
+        }
+        Item::Log(_) => {
+            let answer = prompt("", "Log which checks (all, blocks or off): ")?;
+            let log = Log::parse(&answer.to_ascii_lowercase()).ok_or_else(|| {
+                Error::Refused("answer all, blocks or off; nothing was changed".into())
+            })?;
+            let what = match log {
+                Log::All => "log every check",
+                Log::Blocks => "log only the checks that did not pass",
+                Log::Off => "stop logging the checks: nothing will show what heim stopped, or when",
+            };
+            let choices = Choices {
+                log,
+                ..approved::choices(store)
+            };
+            approve::choose(store, choices, what)
+        }
+        Item::Names(on) => {
+            let wanted = Config {
+                log_file_names: !on,
+                ..store.load_config()?
+            };
+            // On is what a file without the line means.
+            set_line(store, "log_file_names", on.then(|| "false".into()), wanted)
+        }
         Item::Expiry(_) => {
             let answer = prompt(
                 "",
@@ -132,13 +233,17 @@ fn change(store: &TrustStore, item: &Item) -> Result<()> {
     }
 }
 
-/// Changes one line and keeps the rest of the file, comments included.
 fn set_expiry(store: &TrustStore, days: Option<u64>) -> Result<()> {
-    const NAME: &str = "default_expiry_days";
     let wanted = Config {
         default_expiry_days: days,
         ..store.load_config()?
     };
+    let value = days.map(|d| d.to_string());
+    set_line(store, "default_expiry_days", value, wanted)
+}
+
+/// Changes one line and keeps the rest of the file, comments included.
+fn set_line(store: &TrustStore, name: &str, value: Option<String>, wanted: Config) -> Result<()> {
     wanted.validate()?;
     let path = store.paths.config_file();
     let old = match std::fs::read_to_string(&path) {
@@ -148,16 +253,16 @@ fn set_expiry(store: &TrustStore, days: Option<u64>) -> Result<()> {
     };
     let mut text: String = old
         .lines()
-        .filter(|l| !l.trim_start().starts_with(NAME))
+        .filter(|l| !l.trim_start().starts_with(name))
         .map(|l| format!("{l}\n"))
         .collect();
-    if let Some(days) = days {
-        text.push_str(&format!("{NAME} = {days}\n"));
+    if let Some(value) = value {
+        text.push_str(&format!("{name} = {value}\n"));
     }
     // Somebody wrote it in a way this does not know.
     if Config::parse(&text).ok().as_ref() != Some(&wanted) {
         return Err(Error::Refused(format!(
-            "could not change {}; edit `{NAME}` in it yourself",
+            "could not change {}; edit `{name}` in it yourself",
             path.display()
         )));
     }

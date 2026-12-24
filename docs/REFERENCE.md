@@ -466,10 +466,30 @@ jq -c 'select(.result != "pass")' ~/.config/heimdall/audit/checks.jsonl   # only
 ```text
 Settings of heim
 
-  1  block claude      on
-  2  block codex       off
-  3  signatures last   no limit
+   1  block claude      on
+   2  block codex       off
+   3  warn claude       on
+   4  warn codex        on
+   5  check may take    30 seconds
+   6  log checks        all
+   7  names in log      on
+   8  signatures last   no limit
 ```
+
+| Setting | Values | Kept in |
+| --- | --- | --- |
+| `block <agent>` | on, off | the settings of the agent |
+| `warn <agent>`: say it when a session starts | on, off | the signed list |
+| `check may take` | 30, 60 or 120 seconds, for all agents | the signed list |
+| `log checks` | `all`, `blocks` (what did not pass), `off` | the signed list |
+| `names in log` | on, off | `config.toml` (`log_file_names`) |
+| `signatures last` | days, or no limit | `config.toml` (`default_expiry_days`) |
+
+What could make the check weaker or hide what it did is signed with the list of `heim approve`, so changing it takes your
+passphrase and an agent cannot do it by editing a file. It approves nothing: what is pending stays pending. When the list
+cannot be relied on, every run is logged. After a change, restart the open sessions; Codex also has to trust the new check
+(`/hooks`). With one of the signed settings not at its default, `heim` 1.0 cannot read the list and stops the agents that it
+blocks: set them back to the defaults before you go back to that version.
 
 Turning a block on asks for your passphrase, like `heim approve --block=claude`; turning it off is
 `heim approve --no-block=claude`. Outside a terminal, and so for an agent, it only shows the list. Whether an agent is blocked
@@ -477,7 +497,8 @@ is read from the settings of that agent, not from a file of `heim`.
 
 `~/.config/heimdall/config.toml` is read strictly: unknown fields, `telemetry = true` and
 `mode = "enforced"` are errors (neither exists). Settings: `mode = "advisory"`,
-`default_expiry_days` (used by `sign`; `--no-expiry` overrides). `verify`, `audit` and
+`default_expiry_days` (used by `sign`; `--no-expiry` overrides),
+`log_file_names` (`false` leaves the names out of `checks.jsonl`). `verify`, `audit` and
 `review` never read it, so editing it cannot change a trust decision; for the same reason
 it is not in the signed manifest. A bad file blocks `sign` and `install`, and `status`
 reports it.

@@ -16,8 +16,17 @@
 //! <SHA-256, base64> pdf/SKILL.md
 //! signature: <base64, 64 bytes>
 //! ```
+//!
+//! `v2` has two more lines after `authority`, with the choices of the operator
+//! that decide how the check behaves. It is written only when one of them is
+//! not the default, so that every list without them stays readable by 1.0:
+//!
+//! ```text
+//! check: 60 s, log blocks
+//! quiet: claude codex
+//! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +40,7 @@ use crate::scan::Kind;
 use crate::trust_store::{Paths, TrustStore, read_capped, shown_up_to, write_atomic};
 
 pub const MAGIC: &str = "heimdall-approved v1";
+pub const MAGIC_V2: &str = "heimdall-approved v2";
 /// Domain separation: it can never pass for a document or a manifest.
 pub const DOMAIN: &[u8] = b"HEIMDALL-APPROVED-V1\0";
 /// Files of one kind in one place. Far above the limit of a scan, because these
@@ -41,10 +51,96 @@ type Hash = [u8; 32];
 /// Place, then path in it (`.` when the place is one file).
 pub type Files = BTreeMap<String, BTreeMap<String, Hash>>;
 
+/// Which runs of the check are written to `checks.jsonl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Log {
+    #[default]
+    All,
+    /// Everything that did not simply pass.
+    Blocks,
+    Off,
+}
+
+impl Log {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Log::All => "all",
+            Log::Blocks => "blocks",
+            Log::Off => "off",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Log> {
+        [Log::All, Log::Blocks, Log::Off]
+            .into_iter()
+            .find(|l| l.as_str() == text)
+    }
+
+    pub fn takes(self, result: &str) -> bool {
+        match self {
+            Log::All => true,
+            Log::Blocks => result != "pass",
+            Log::Off => false,
+        }
+    }
+}
+
+/// How the check behaves. Signed with the list, because an agent that could
+/// change this could make the check quieter or hide what it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choices {
+    /// How long the check may take: one of [`SECONDS`].
+    pub seconds: u32,
+    pub log: Log,
+    /// The agents that say nothing when a session starts.
+    pub quiet: BTreeSet<String>,
+}
+
+pub const SECONDS: [u32; 3] = [30, 60, 120];
+
+impl Default for Choices {
+    fn default() -> Self {
+        Choices {
+            seconds: SECONDS[0],
+            log: Log::All,
+            quiet: BTreeSet::new(),
+        }
+    }
+}
+
+impl Choices {
+    fn to_text(&self) -> String {
+        let quiet = match self.quiet.is_empty() {
+            true => "-".to_owned(),
+            false => Vec::from_iter(self.quiet.iter().map(String::as_str)).join(" "),
+        };
+        format!(
+            "check: {} s, log {}\nquiet: {quiet}\n",
+            self.seconds,
+            self.log.as_str()
+        )
+    }
+
+    fn parse(check: &str, quiet: &str) -> Option<Choices> {
+        let (seconds, log) = check.strip_prefix("check: ")?.split_once(" s, log ")?;
+        let seconds = seconds.parse().ok().filter(|s| SECONDS.contains(s))?;
+        let quiet = match quiet.strip_prefix("quiet: ")? {
+            "-" => BTreeSet::new(),
+            names => names.split(' ').map(str::to_owned).collect(),
+        };
+        Some(Choices {
+            seconds,
+            log: Log::parse(log)?,
+            quiet,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approved {
     pub at: u64,
     pub authority: String,
+    pub choices: Choices,
     pub files: Files,
     pub signature: [u8; 64],
 }
@@ -57,8 +153,12 @@ fn bad(why: &str) -> Error {
 
 impl Approved {
     fn body(&self) -> String {
+        let (magic, choices) = match self.choices == Choices::default() {
+            true => (MAGIC, String::new()),
+            false => (MAGIC_V2, self.choices.to_text()),
+        };
         let mut s = format!(
-            "{MAGIC}\napproved-at: {}\nauthority: {}\n",
+            "{magic}\napproved-at: {}\nauthority: {}\n{choices}",
             self.at, self.authority
         );
         for (place, files) in &self.files {
@@ -82,11 +182,17 @@ impl Approved {
     pub fn parse(text: &str) -> Result<Approved> {
         let parse = || {
             let mut lines = text.strip_suffix('\n')?.split('\n');
-            if lines.next()? != MAGIC {
-                return None;
-            }
+            let v2 = match lines.next()? {
+                MAGIC => false,
+                MAGIC_V2 => true,
+                _ => return None,
+            };
             let at = lines.next()?.strip_prefix("approved-at: ")?.parse().ok()?;
             let authority = lines.next()?.strip_prefix("authority: ")?.to_owned();
+            let choices = match v2 {
+                true => Choices::parse(lines.next()?, lines.next()?)?,
+                false => Choices::default(),
+            };
             let mut files = Files::new();
             let mut place = None;
             for line in lines.by_ref() {
@@ -95,6 +201,7 @@ impl Approved {
                     let list = Approved {
                         at,
                         authority,
+                        choices,
                         files,
                         signature,
                     };
@@ -146,9 +253,26 @@ pub fn load(store: &TrustStore) -> Result<Option<Approved>> {
     Ok(Some(list))
 }
 
+/// The choices in force; the defaults when there is no list to rely on.
+pub fn choices(store: &TrustStore) -> Choices {
+    let list = load(store).ok().flatten();
+    list.map(|l| l.choices).unwrap_or_default()
+}
+
+/// Signs `files` as the list in force, with the choices made before.
 pub fn save(
     store: &TrustStore,
     files: Files,
+    key: &ed25519_dalek::SigningKey,
+    now: u64,
+) -> Result<Approved> {
+    save_with(store, files, choices(store), key, now)
+}
+
+pub fn save_with(
+    store: &TrustStore,
+    files: Files,
+    choices: Choices,
     key: &ed25519_dalek::SigningKey,
     now: u64,
 ) -> Result<Approved> {
@@ -156,6 +280,7 @@ pub fn save(
     let mut list = Approved {
         at: now,
         authority: crypto::key_id(&key.verifying_key()),
+        choices,
         files,
         signature: [0; 64],
     };
@@ -530,9 +655,23 @@ pub fn date(unix: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// `2026-12-23 14:05 UTC`: the day and the minute, always in UTC so that two
+/// machines in two places say the same.
+pub fn when(unix: u64) -> String {
+    let minute = unix % 86_400 / 60;
+    format!("{} {:02}:{:02} UTC", date(unix), minute / 60, minute % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_is_in_utc_and_to_the_minute() {
+        assert_eq!(when(0), "1970-01-01 00:00 UTC");
+        assert_eq!(when(1_798_761_599), "2026-12-31 23:59 UTC");
+        assert_eq!(when(1_798_761_600), "2027-01-01 00:00 UTC");
+    }
 
     #[test]
     fn dates() {
