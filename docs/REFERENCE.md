@@ -446,12 +446,14 @@ Every run of the check (before an action, and when a session starts) adds one li
 `~/.config/heimdall/audit/checks.jsonl` (mode 0600; at 1 MiB it becomes `checks.jsonl.1`, and one old file is kept):
 
 ```json
-{"mode":"block","result":"block","ms":212,"files":2,"why":"2 changed (claude skills)","names":["CHANGED synced/id/widget/SKILL.md"],"io_stall":3.1,"ts":1798070000}
+{"mode":"block","result":"block","ms":975,"files":2,"why":"2 changed (claude skills)","names":["CHANGED synced/id/widget/SKILL.md"],"looks":4,"only_for_a_moment":[],"io_stall":3.1,"ts":1798070000}
 ```
 
 `result` is `pass`, `block`, `warn` (at session start), `no-list` or `broken`. `ms` is how long the check took, and
-`io_stall` is the share of the last 10 seconds that everything on the machine waited for the disk (Linux). A check that
-is slow and stopped is easy to tell from one that found a change. The names are escaped and are for you: they never
+`io_stall` is the share of the last 10 seconds that everything on the machine waited for the disk (Linux). The line is
+written at the end: when the agent stops and there is no line for that moment, the check took too long and the agent ended it. A program that writes a file again leaves it half written
+for a moment, so what seems to be different is looked at again, up to 4 times within a second (`looks`), and stops the agent
+only if it is different every time. `only_for_a_moment` names the files that were not. The names are escaped and are for you: they never
 reach the agent through the message that stops an action. To follow it:
 
 ```sh
@@ -481,7 +483,7 @@ Settings of heim
 | `block <agent>` | on, off | the settings of the agent |
 | `warn <agent>`: say it when a session starts | on, off | the signed list |
 | `check may take` | 30, 60 or 120 seconds, for all agents | the signed list |
-| `log checks` | `all`, `blocks` (what did not pass), `off` | the signed list |
+| `log checks` | `all`, `blocks` (what did not pass at the first look), `off` | the signed list |
 | `names in log` | on, off | `config.toml` (`log_file_names`) |
 | `signatures last` | days, or no limit | `config.toml` (`default_expiry_days`) |
 

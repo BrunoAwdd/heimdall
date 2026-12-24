@@ -564,6 +564,89 @@ fn the_log_of_checks_is_kept_small() {
 }
 
 #[test]
+fn a_file_that_is_being_written_again_stops_nobody() {
+    let env = Env::new();
+    let skill = ".claude/skills/synced/SKILL.md";
+    let path = put(&env, skill, "Make widgets.\n");
+    approve(&env);
+    let log = env.store.paths.audit_dir().join("checks.jsonl");
+    let last = || -> Value {
+        let text = fs::read_to_string(&log).unwrap();
+        serde_json::from_str(text.lines().last().unwrap()).unwrap()
+    };
+
+    // Half written when the check starts, and complete a moment later.
+    fs::write(&path, "Make").unwrap();
+    let writer = std::thread::spawn({
+        let path = path.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            fs::write(&path, "Make widgets.\n").unwrap();
+        }
+    });
+    let o = block(&env, b"{}");
+    writer.join().unwrap();
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(last()["result"], "pass");
+
+    // What stays different still stops it.
+    fs::write(&path, "Make").unwrap();
+    assert_eq!(code(&block(&env, b"{}")), 2);
+    let line = last();
+    assert_eq!(
+        (&line["result"], &line["looks"]),
+        (&"block".into(), &4.into())
+    );
+}
+
+#[test]
+fn a_stop_that_was_prevented_is_logged_as_the_user_chose() {
+    use heimdall::approved::{Choices, Log};
+    let env = Env::new();
+    let path = put(&env, ".claude/skills/synced/SKILL.md", "Make widgets.\n");
+    let log = env.store.paths.audit_dir().join("checks.jsonl");
+    let run = |choice: Log| -> Vec<Value> {
+        let _ = fs::remove_file(&log);
+        let choices = Choices {
+            log: choice,
+            ..Choices::default()
+        };
+        let files = observe(&env.store.paths).files;
+        approved::save_with(&env.store, files, choices, &env.key(), T0).unwrap();
+        // One that passes at once, and one that needs a second look.
+        assert_eq!(code(&block(&env, b"{}")), 0);
+        fs::write(&path, "Make").unwrap();
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                fs::write(&path, "Make widgets.\n").unwrap();
+            }
+        });
+        let o = block(&env, b"{}");
+        writer.join().unwrap();
+        assert_eq!(code(&o), 0);
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let lines = run(Log::Blocks);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["result"], "pass");
+    let moment = lines[0]["only_for_a_moment"].to_string();
+    assert!(moment.contains("SKILL.md"), "{moment}");
+    assert!(run(Log::Off).is_empty());
+
+    let config = env.store.paths.config_file();
+    let old = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{old}log_file_names = false\n")).unwrap();
+    let lines = run(Log::Blocks);
+    assert_eq!(lines.len(), 1);
+    assert!(!lines[0].to_string().contains("SKILL.md"), "{lines:?}");
+}
+
+#[test]
 fn the_choices_are_signed_and_outlive_an_approval() {
     use heimdall::approved::{Choices, Log};
     let env = Env::new();
