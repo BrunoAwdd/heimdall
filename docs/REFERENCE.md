@@ -446,12 +446,14 @@ Every run of the check (before an action, and when a session starts) adds one li
 `~/.config/heimdall/audit/checks.jsonl` (mode 0600; at 1 MiB it becomes `checks.jsonl.1`, and one old file is kept):
 
 ```json
-{"mode":"block","result":"block","ms":212,"files":2,"why":"2 changed (claude skills)","names":["CHANGED synced/id/widget/SKILL.md"],"io_stall":3.1,"ts":1798070000}
+{"mode":"block","result":"block","ms":212,"files":2,"why":"2 changed (claude skills)","names":["CHANGED synced/id/widget/SKILL.md"],"looks":4,"only_for_a_moment":[],"io_stall":3.1,"ts":1798070000}
 ```
 
 `result` is `pass`, `block`, `warn` (at session start), `no-list` or `broken`. `ms` is how long the check took, and
 `io_stall` is the share of the last 10 seconds that everything on the machine waited for the disk (Linux). A check that
-is slow and stopped is easy to tell from one that found a change. The names are escaped and are for you: they never
+is slow and stopped is easy to tell from one that found a change. A program that writes a file again leaves it half written
+for a moment, so what seems to be different is looked at again, up to 4 times within a second (`looks`), and stops the agent
+only if it is different every time. `only_for_a_moment` names the files that were not. The names are escaped and are for you: they never
 reach the agent through the message that stops an action. To follow it:
 
 ```sh

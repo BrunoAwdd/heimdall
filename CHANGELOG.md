@@ -4,6 +4,10 @@
 
 The first release. There was no 0.4: everything below is new since 0.3.
 
+- **A file that is just being written stops nobody.** The check read a file in the moment another program wrote it again
+  with the same text, found it empty or half written, and stopped the agent. It now looks again, up to 4 times within a
+  second, and stops only for what is different every time.
+
 - **A log of the check.** Each run of `heim changes --block` and of the check at session start adds a line to
   `~/.config/heimdall/audit/checks.jsonl`: result, how long it took, how many files, what kind of change, and how busy
   the disk was. It makes a slow check visible, and it shows which file keeps stopping you. It never prints anything,

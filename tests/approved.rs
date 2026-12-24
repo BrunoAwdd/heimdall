@@ -555,3 +555,39 @@ fn the_log_of_checks_is_kept_small() {
     let now = fs::read_to_string(dir.join("checks.jsonl")).unwrap();
     assert_eq!(now.lines().count(), 1, "{now}");
 }
+
+#[test]
+fn a_file_that_is_being_written_again_stops_nobody() {
+    let env = Env::new();
+    let skill = ".claude/skills/synced/SKILL.md";
+    let path = put(&env, skill, "Make widgets.\n");
+    approve(&env);
+    let log = env.store.paths.audit_dir().join("checks.jsonl");
+    let last = || -> Value {
+        let text = fs::read_to_string(&log).unwrap();
+        serde_json::from_str(text.lines().last().unwrap()).unwrap()
+    };
+
+    // Half written when the check starts, and complete a moment later.
+    fs::write(&path, "Make").unwrap();
+    let writer = std::thread::spawn({
+        let path = path.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            fs::write(&path, "Make widgets.\n").unwrap();
+        }
+    });
+    let o = block(&env, b"{}");
+    writer.join().unwrap();
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(last()["result"], "pass");
+
+    // What stays different still stops it.
+    fs::write(&path, "Make").unwrap();
+    assert_eq!(code(&block(&env, b"{}")), 2);
+    let line = last();
+    assert_eq!(
+        (&line["result"], &line["looks"]),
+        (&"block".into(), &4.into())
+    );
+}

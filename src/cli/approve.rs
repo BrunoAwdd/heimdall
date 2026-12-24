@@ -8,8 +8,14 @@ use crate::hook::{self, Host};
 use crate::platform;
 use crate::scan::{FileScan, TrustOf};
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// How long to wait before each further look at what seems to be different.
+const LOOK_AGAIN: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+];
 /// Lines of `heim changes`; the rest is counted.
 const SHOWN: usize = 40;
 /// Lines of the difference in one file.
@@ -137,7 +143,53 @@ pub(super) fn since(store: &TrustStore, trust: Option<&TrustOf<'_>>) -> Since {
     }
 }
 
+/// [`since`] for the hooks. A program that writes a file again, with the same
+/// text, leaves it empty or half written for a moment, and a check in that
+/// moment would stop the agent for nothing. So what seems to be different is
+/// looked at again, and only what is different every time counts. This lets
+/// nothing pass that a check at another moment would have stopped for good.
+///
+/// Also says how often it looked, and what was only different for a moment.
+fn since_settled(store: &TrustStore, trust: Option<&TrustOf<'_>>) -> (Since, usize, Vec<String>) {
+    let mut last = since(store, trust);
+    let first = last.names();
+    let mut looks = 1;
+    for wait in LOOK_AGAIN {
+        if last.names().is_empty() {
+            break;
+        }
+        std::thread::sleep(wait);
+        looks += 1;
+        let mut now = since(store, trust);
+        if let (Since::Approved { changes: old, .. }, Since::Approved { changes: new, .. }) =
+            (&last, &mut now)
+        {
+            new.retain(|n| {
+                !n.counts()
+                    || old
+                        .iter()
+                        .any(|o| o.counts() && o.change.path == n.change.path)
+            });
+        }
+        last = now;
+    }
+    let left = last.names();
+    let passed = first.into_iter().filter(|n| !left.contains(n)).collect();
+    (last, looks, passed)
+}
+
 impl Since {
+    /// `CHANGED <path in its place>` for everything that counts.
+    fn names(&self) -> Vec<String> {
+        let Since::Approved { changes, .. } = self else {
+            return Vec::new();
+        };
+        let counted = changes.iter().filter(|l| l.counts());
+        counted
+            .map(|l| format!("{} {}", l.change.change.as_str(), l.change.shown))
+            .collect()
+    }
+
     pub(super) fn exit_code(&self) -> u8 {
         match self {
             Since::Nothing => 0,
@@ -269,8 +321,8 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
     let trust = skills::trust_of(store).ok();
     let trust = trust.as_ref().map(|t| t as &TrustOf<'_>);
     let started = std::time::Instant::now();
-    let since = since(store, trust);
     if for_hook {
+        let (since, looks, passed) = since_settled(store, trust);
         let (result, files) = match &since {
             Since::Nothing => ("no-list", 0),
             Since::Broken(_) => ("broken", 0),
@@ -291,6 +343,7 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
             files,
             "",
             Vec::new(),
+            (looks, passed),
         );
         if let Some(answer) = hook_answer(&since) {
             println!("{answer}");
@@ -298,7 +351,7 @@ pub(super) fn changes(store: &TrustStore, for_hook: bool, json: bool) -> Result<
         // Anything else would be shown as a failure of the hook.
         return Ok(0);
     }
-    let done = finish(since, json);
+    let done = finish(since(store, trust), json);
     if !json && hook_trusted(store, "codex") == Some(false) {
         println!("Codex skips the check of heim until you trust it: open Codex and type /hooks.");
     }
@@ -360,8 +413,9 @@ fn hook_answer(since: &Since) -> Option<Value> {
 pub(super) fn block(store: &TrustStore) -> u8 {
     let started = std::time::Instant::now();
     let trust = skills::trust_of(store).ok();
-    let (result, files, why, names) = match since(store, trust.as_ref().map(|t| t as &TrustOf<'_>))
-    {
+    let (since, looks, passed) = since_settled(store, trust.as_ref().map(|t| t as &TrustOf<'_>));
+    let names = since.names().into_iter().take(10).collect();
+    let (result, files, why, names) = match since {
         Since::Nothing => (
             "no-list",
             0,
@@ -376,18 +430,22 @@ pub(super) fn block(store: &TrustStore) -> u8 {
         ),
         Since::Approved { changes, .. } => {
             let counted: Vec<&Looked> = changes.iter().filter(|c| c.counts()).collect();
-            let names = counted
-                .iter()
-                .take(10)
-                .map(|l| format!("{} {}", l.change.change.as_str(), l.change.shown))
-                .collect();
             match counted.is_empty() {
                 true => ("pass", 0, String::new(), names),
                 false => ("block", counted.len(), kinds_of(&counted), names),
             }
         }
     };
-    log_check(store, "block", result, started, files, &why, names);
+    log_check(
+        store,
+        "block",
+        result,
+        started,
+        files,
+        &why,
+        names,
+        (looks, passed),
+    );
     if result == "pass" {
         return 0;
     }
@@ -397,6 +455,7 @@ pub(super) fn block(store: &TrustStore) -> u8 {
 
 /// What `checks.jsonl` keeps of one run. The names are escaped by `shown`; they
 /// are for the operator who reads the file, and never go into what the agent is told.
+#[allow(clippy::too_many_arguments)]
 fn log_check(
     store: &TrustStore,
     mode: &str,
@@ -405,6 +464,7 @@ fn log_check(
     files: usize,
     why: &str,
     names: Vec<String>,
+    (looks, passed): (usize, Vec<String>),
 ) {
     if !store.is_initialized() {
         return;
@@ -420,6 +480,8 @@ fn log_check(
             "files": files,
             "why": why,
             "names": names,
+            "looks": looks,
+            "only_for_a_moment": passed.iter().take(10).collect::<Vec<_>>(),
             "io_stall": crate::audit::io_stall_percent(),
         }),
         now.as_secs(),
