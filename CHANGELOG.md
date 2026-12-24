@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0 (2026-12-23)
+## 1.0.1
 
-The first release. There was no 0.4: everything below is new since 0.3.
+Not released yet.
 
 - **A file that is just being written stops nobody.** The check read a file in the moment another program wrote it again
   with the same text, found it empty or half written, and stopped the agent. It now looks again, up to 4 times within a
@@ -10,7 +10,7 @@ The first release. There was no 0.4: everything below is new since 0.3.
 
 - **A log of the check.** Each run of `heim changes --block` and of the check at session start adds a line to
   `~/.config/heimdall/audit/checks.jsonl`: result, how long it took, how many files, what kind of change, and how busy
-  the disk was. It makes a slow check visible, and it shows which file keeps stopping you. It never prints anything,
+  the disk was. It shows a slow check, unless the agent ended it before it was done, and it shows which file keeps stopping you. It never prints anything,
   and it is kept to about 2 MiB.
 
 - **The block says why.** The message that stops an action now says what is different ("1 changed (claude skills),
@@ -22,6 +22,10 @@ The first release. There was no 0.4: everything below is new since 0.3.
   signed that reading. A file rewritten in between (an account sync of skills, an agent updating itself) was
   signed under its old digest, and the block came back the moment the approval ended. It now reads again after
   the passphrase and, if anything moved, approves nothing and says which files.
+
+## 1.0.0 (2026-12-23)
+
+The first release. There was no 0.4: everything below is new since 0.3.
 
 - **`heim approve --block`**: while something the agent loads is not as you approved it, every action it tries is
   stopped, until you approve again. For Claude Code and Codex, where it was seen to work, and for Gemini CLI, Qwen Code, Grok Build and
